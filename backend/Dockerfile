@@ -29,4 +29,4 @@ USER node
 EXPOSE 4000
 # Exec form: node runs as PID 1 and receives SIGTERM directly; server.ts handles it
 # (graceful drain). Compose sets `init: true` to reap zombies.
-CMD ["node", "--enable-source-maps", "--import", "./dist/instrument.js", "dist/server.js"]
+CMD ["node", "--enable-source-maps", "dist/server.js"]

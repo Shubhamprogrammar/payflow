@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
-import mongoose, { Schema, type Connection } from "mongoose";
+import mongoose, { Schema } from "mongoose";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import {
-  assertTransactionsSupported,
-  connectMongo,
-  createMongoHealthCheck,
-} from "../../src/infrastructure/database/mongo.js";
-import { createTransactionRunner } from "../../src/infrastructure/database/transaction.js";
+  checkMongoHealth,
+  checkReplicaSet,
+  connectDB,
+  disconnectDB,
+  runInTransaction,
+} from "../../src/config/db.js";
 import { silentLogger } from "../helpers/test-app.js";
 
-/** Each test file gets its own database on the shared server. */
 const withDatabase = (uri: string, dbName: string): string => {
   const url = new URL(uri);
   url.pathname = `/${dbName}`;
@@ -17,31 +17,26 @@ const withDatabase = (uri: string, dbName: string): string => {
 };
 
 describe("MongoDB infrastructure (replica set)", () => {
-  let connection: Connection;
-
   beforeAll(async () => {
-    connection = await connectMongo({
-      uri: withDatabase(inject("mongoUri"), `payflow_it_${randomUUID().slice(0, 8)}`),
-      autoIndex: true,
-      logger: silentLogger,
-    });
+    const uri = withDatabase(inject("mongoUri"), `payflow_it_${randomUUID().slice(0, 8)}`);
+    await connectDB(uri, true, silentLogger);
   });
 
   afterAll(async () => {
-    await connection.dropDatabase();
-    await connection.close();
+    await mongoose.connection.dropDatabase();
+    await disconnectDB();
   });
 
   it("verifies the server supports transactions", async () => {
-    await expect(assertTransactionsSupported(connection)).resolves.toBeUndefined();
+    await expect(checkReplicaSet()).resolves.toBeUndefined();
   });
 
   it("reports the node as a writable primary", async () => {
-    await expect(createMongoHealthCheck(connection)()).resolves.toBeUndefined();
+    await expect(checkMongoHealth()).resolves.toBeUndefined();
   });
 
   it("enables sanitizeFilter against query-selector injection", async () => {
-    const Account = connection.model(
+    const Account = mongoose.model(
       "SanitizeProbe",
       new Schema({ email: { type: String, required: true } }),
     );
@@ -60,16 +55,15 @@ describe("MongoDB infrastructure (replica set)", () => {
     expect(await Account.countDocuments({ email: mongoose.trusted({ $exists: true }) })).toBe(1);
   });
 
-  describe("TransactionRunner", () => {
+  describe("runInTransaction", () => {
     const counterSchema = new Schema({
       key: { type: String, required: true, unique: true },
       value: { type: Number, required: true },
     });
 
     it("commits all writes and returns the callback's result", async () => {
-      const Counter = connection.model("CounterCommit", counterSchema);
+      const Counter = mongoose.model("CounterCommit", counterSchema);
       await Counter.init();
-      const runInTransaction = createTransactionRunner(connection);
 
       const result = await runInTransaction(async (session) => {
         await Counter.create([{ key: "a", value: 1 }], { session });
@@ -82,9 +76,8 @@ describe("MongoDB infrastructure (replica set)", () => {
     });
 
     it("rolls back every write when the callback throws", async () => {
-      const Counter = connection.model("CounterRollback", counterSchema);
+      const Counter = mongoose.model("CounterRollback", counterSchema);
       await Counter.init();
-      const runInTransaction = createTransactionRunner(connection);
 
       await expect(
         runInTransaction(async (session) => {
@@ -97,9 +90,8 @@ describe("MongoDB infrastructure (replica set)", () => {
     });
 
     it("rolls back when a unique index rejects a duplicate mid-transaction", async () => {
-      const Counter = connection.model("CounterUnique", counterSchema);
+      const Counter = mongoose.model("CounterUnique", counterSchema);
       await Counter.init();
-      const runInTransaction = createTransactionRunner(connection);
 
       await expect(
         runInTransaction(async (session) => {
@@ -112,10 +104,9 @@ describe("MongoDB infrastructure (replica set)", () => {
     });
 
     it("retries write conflicts so concurrent transactions both apply", async () => {
-      const Counter = connection.model("CounterConcurrent", counterSchema);
+      const Counter = mongoose.model("CounterConcurrent", counterSchema);
       await Counter.init();
       await Counter.create({ key: "shared", value: 0 });
-      const runInTransaction = createTransactionRunner(connection);
 
       const increment = () =>
         runInTransaction(async (session) => {

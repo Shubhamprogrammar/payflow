@@ -59,11 +59,4 @@ describe("loadConfig", () => {
       expect(message).not.toContain(secret);
     }
   });
-
-  it("returns a deeply frozen object", () => {
-    const config = loadConfig(base);
-    expect(Object.isFrozen(config)).toBe(true);
-    expect(Object.isFrozen(config.http)).toBe(true);
-    expect(Object.isFrozen(config.http.corsOrigins)).toBe(true);
-  });
 });

@@ -1,33 +1,19 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
-import { getReadiness } from "../../src/modules/health/application/check-health.js";
-import { deriveReadiness } from "../../src/modules/health/domain/health.js";
+import { getReadiness } from "../../src/services/health.service.js";
 import { buildTestApp } from "../helpers/test-app.js";
 
-const fixedClock = {
-  monotonicNow: () => 0,
-  wallClock: () => new Date("2026-01-01T00:00:00.000Z"),
-  uptimeSeconds: () => 12.4,
-};
-
-describe("deriveReadiness", () => {
-  it("is ready only when every check is up", () => {
-    expect(deriveReadiness({})).toBe("ready");
-    expect(deriveReadiness({ a: { status: "up", latencyMs: 1 } })).toBe("ready");
-    expect(
-      deriveReadiness({ a: { status: "up", latencyMs: 1 }, b: { status: "down", latencyMs: 1 } }),
-    ).toBe("not_ready");
-  });
-});
-
 describe("getReadiness", () => {
-  it("bounds hung checks with a timeout", async () => {
-    const readiness = getReadiness({
-      ...fixedClock,
-      timeoutMs: 20,
-      checks: { hung: () => new Promise<void>(() => undefined), ok: () => Promise.resolve() },
-    });
-    const report = await readiness();
+  it("is ready when there are no checks or all of them pass", async () => {
+    expect((await getReadiness({}, 100)).status).toBe("ready");
+    expect((await getReadiness({ a: () => Promise.resolve() }, 100)).status).toBe("ready");
+  });
+
+  it("stops waiting for a check that hangs", async () => {
+    const report = await getReadiness(
+      { hung: () => new Promise<void>(() => undefined), ok: () => Promise.resolve() },
+      20,
+    );
     expect(report.status).toBe("not_ready");
     expect(report.checks.ok?.status).toBe("up");
     expect(report.checks.hung).toMatchObject({
@@ -41,7 +27,6 @@ describe("health routes", () => {
   it("GET /health/live returns 200 without touching dependencies", async () => {
     let called = false;
     const app = buildTestApp({
-      clock: fixedClock,
       healthChecks: {
         db: () => {
           called = true;
@@ -54,14 +39,13 @@ describe("health routes", () => {
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.body).toEqual({
       success: true,
-      data: { status: "ok", uptimeSeconds: 12, timestamp: "2026-01-01T00:00:00.000Z" },
+      data: { status: "ok", uptimeSeconds: expect.any(Number), timestamp: expect.any(String) },
     });
     expect(called).toBe(false);
   });
 
   it("GET /health/ready returns 200 when all dependencies are up", async () => {
     const app = buildTestApp({
-      clock: fixedClock,
       healthChecks: { mongodb: () => Promise.resolve(), redis: () => Promise.resolve() },
     });
     const response = await request(app).get("/api/v1/health/ready");
@@ -72,7 +56,6 @@ describe("health routes", () => {
 
   it("GET /health/ready returns 503 when any dependency is down", async () => {
     const app = buildTestApp({
-      clock: fixedClock,
       healthChecks: {
         mongodb: () => Promise.resolve(),
         redis: () => Promise.reject(new Error("ECONNREFUSED")),

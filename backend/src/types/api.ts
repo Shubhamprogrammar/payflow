@@ -1,65 +1,38 @@
-/**
- * API transport types: response envelopes, money and health report shapes.
- * Only plain data shapes live here: no runtime logic.
- */
-import type { CurrencyCode, ErrorCode, UserRole } from "../config/constants.js";
+import type { CurrencyCode, ErrorCode } from "../config/constants.js";
 
-export type { CurrencyCode, ErrorCode, UserRole };
-
-/** A monetary amount in the currency's minor unit (paise for INR). Always an integer. */
+// money is always a whole number of paise, never a decimal
 export interface Money {
-  readonly amountPaise: number;
-  readonly currency: CurrencyCode;
-}
-
-export interface PaginationMeta {
-  readonly page: number;
-  readonly limit: number;
-  readonly total: number;
-  readonly totalPages: number;
-}
-
-export interface ApiSuccess<TData, TMeta = undefined> {
-  readonly success: true;
-  readonly data: TData;
-  readonly meta?: TMeta;
+  amountPaise: number;
+  currency: CurrencyCode;
 }
 
 export interface ApiErrorDetail {
-  readonly path: string;
-  readonly message: string;
+  path: string;
+  message: string;
 }
 
+// every error response looks like { success: false, error: {...} }
 export interface ApiErrorBody {
-  readonly code: ErrorCode;
-  readonly message: string;
-  readonly requestId: string;
-  readonly details?: readonly ApiErrorDetail[];
+  code: ErrorCode;
+  message: string;
+  requestId: string;
+  details?: ApiErrorDetail[];
 }
-
-export interface ApiFailure {
-  readonly success: false;
-  readonly error: ApiErrorBody;
-}
-
-export type ApiResponse<TData, TMeta = undefined> = ApiSuccess<TData, TMeta> | ApiFailure;
-
-export type HealthStatus = "up" | "down";
 
 export interface DependencyHealth {
-  readonly status: HealthStatus;
-  readonly latencyMs: number;
-  readonly error?: string;
+  status: "up" | "down";
+  latencyMs: number;
+  error?: string;
 }
 
 export interface LivenessReport {
-  readonly status: "ok";
-  readonly uptimeSeconds: number;
-  readonly timestamp: string;
+  status: "ok";
+  uptimeSeconds: number;
+  timestamp: string;
 }
 
 export interface ReadinessReport {
-  readonly status: "ready" | "not_ready";
-  readonly checks: Readonly<Record<string, DependencyHealth>>;
-  readonly timestamp: string;
+  status: "ready" | "not_ready";
+  checks: Record<string, DependencyHealth>;
+  timestamp: string;
 }

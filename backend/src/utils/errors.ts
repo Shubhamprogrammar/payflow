@@ -1,19 +1,15 @@
 import type { ErrorCode } from "../config/constants.js";
 import type { ApiErrorDetail } from "../types/api.js";
 
-/**
- * Application errors are plain `Error` objects tagged with a discriminant, built by
- * factory functions (no class hierarchy). The centralized error handler maps them to
- * HTTP responses; anything that is not an AppError is treated as an unexpected 500.
- */
+// an error we throw on purpose, the error middleware turns it into a json response
 export interface AppError extends Error {
-  readonly kind: "AppError";
-  readonly code: ErrorCode;
-  readonly statusCode: number;
-  readonly details?: readonly ApiErrorDetail[];
+  isAppError: true;
+  code: ErrorCode;
+  statusCode: number;
+  details?: ApiErrorDetail[];
 }
 
-export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
+const statusCodes: Record<ErrorCode, number> = {
   VALIDATION_ERROR: 400,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
@@ -28,35 +24,32 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   SERVICE_UNAVAILABLE: 503,
 };
 
-interface AppErrorParams {
-  readonly code: ErrorCode;
-  readonly message: string;
-  readonly details?: readonly ApiErrorDetail[];
-  readonly cause?: unknown;
-}
-
-export const createAppError = ({ code, message, details, cause }: AppErrorParams): AppError =>
-  Object.assign(new Error(message, cause === undefined ? undefined : { cause }), {
+export const createAppError = (
+  code: ErrorCode,
+  message: string,
+  details?: ApiErrorDetail[],
+  cause?: unknown,
+): AppError => {
+  const error = new Error(message, cause === undefined ? undefined : { cause });
+  return Object.assign(error, {
     name: "AppError",
-    kind: "AppError" as const,
+    isAppError: true as const,
     code,
-    statusCode: ERROR_STATUS[code],
+    statusCode: statusCodes[code],
     ...(details ? { details } : {}),
   });
+};
 
 export const isAppError = (error: unknown): error is AppError =>
-  error instanceof Error && (error as Partial<AppError>).kind === "AppError";
+  error instanceof Error && (error as Partial<AppError>).isAppError === true;
 
-export const appErrors = {
-  validation: (details: readonly ApiErrorDetail[], message = "Request validation failed") =>
-    createAppError({ code: "VALIDATION_ERROR", message, details }),
-  badRequest: (message: string) => createAppError({ code: "BAD_REQUEST", message }),
-  unauthorized: (message = "Authentication required") =>
-    createAppError({ code: "UNAUTHORIZED", message }),
-  forbidden: (message = "You do not have permission to perform this action") =>
-    createAppError({ code: "FORBIDDEN", message }),
-  notFound: (message = "Resource not found") => createAppError({ code: "NOT_FOUND", message }),
-  conflict: (message: string) => createAppError({ code: "CONFLICT", message }),
-  serviceUnavailable: (message = "Service temporarily unavailable", cause?: unknown) =>
-    createAppError({ code: "SERVICE_UNAVAILABLE", message, cause }),
-} as const;
+// short helpers so we can write `throw notFound("User not found")`
+export const validationError = (details: ApiErrorDetail[]) =>
+  createAppError("VALIDATION_ERROR", "Request validation failed", details);
+export const badRequest = (message: string) => createAppError("BAD_REQUEST", message);
+export const unauthorized = (message = "Authentication required") =>
+  createAppError("UNAUTHORIZED", message);
+export const forbidden = (message = "You do not have permission to perform this action") =>
+  createAppError("FORBIDDEN", message);
+export const notFound = (message = "Resource not found") => createAppError("NOT_FOUND", message);
+export const conflict = (message: string) => createAppError("CONFLICT", message);

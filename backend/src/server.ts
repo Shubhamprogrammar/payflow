@@ -1,76 +1,90 @@
-/**
- * Composition root. The only place that reads process.env, opens connections and
- * wires real implementations into the functional core. Everything below this file
- * receives its dependencies as parameters.
- */
+import type { Server } from "node:http";
 import { createApp } from "./app.js";
+import { checkMongoHealth, connectDB, disconnectDB } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
-import { createMongoHealthCheck, connectMongo } from "./infrastructure/database/mongo.js";
-import {
-  closeHttpServer,
-  createShutdown,
-  startHttpServer,
-} from "./infrastructure/http/server-lifecycle.js";
-import { createSentryErrorReporter } from "./infrastructure/observability/error-reporter.js";
-import { createLogger } from "./infrastructure/observability/logger.js";
-import { createRedisRateLimitStore } from "./infrastructure/redis/rate-limit-store.js";
-import { connectRedis, createRedisHealthCheck } from "./infrastructure/redis/redis.js";
+import { createLogger } from "./config/logger.js";
+import { checkRedisHealth, connectRedis, createRateLimitStore } from "./config/redis.js";
 
-const main = async (): Promise<void> => {
+const startServer = async () => {
   const config = loadConfig(process.env);
   const logger = createLogger(config);
 
-  const mongo = await connectMongo({
-    uri: config.mongo.uri,
-    autoIndex: config.mongo.autoIndex,
-    logger,
-  });
-  const redis = await connectRedis({
-    url: config.redis.url,
-    logger,
-    connectionName: "payflow-api",
-  });
+  await connectDB(config.mongo.uri, config.mongo.autoIndex, logger);
+  const redis = await connectRedis(config.redis.url, logger);
 
-  let draining = false;
+  // becomes true when we start shutting down, so /health/ready returns 503
+  let shuttingDown = false;
 
   const app = createApp({
     config,
     logger,
-    errorReporter: createSentryErrorReporter(),
-    rateLimitStore: createRedisRateLimitStore(redis, "payflow:rl:global:"),
+    rateLimitStore: createRateLimitStore(redis, "payflow:rl:global:"),
     healthChecks: {
-      mongodb: createMongoHealthCheck(mongo),
-      redis: createRedisHealthCheck(redis),
+      mongodb: checkMongoHealth,
+      redis: () => checkRedisHealth(redis),
       lifecycle: () =>
-        draining ? Promise.reject(new Error("Instance is shutting down")) : Promise.resolve(),
+        shuttingDown ? Promise.reject(new Error("Instance is shutting down")) : Promise.resolve(),
     },
   });
 
-  const server = await startHttpServer(app, config.http.host, config.http.port);
-  // Keep-alive longer than typical load-balancer idle timeouts (60s) to avoid 502s.
+  const server: Server = await new Promise((resolve, reject) => {
+    const s = app.listen(config.http.port, config.http.host);
+    s.once("listening", () => {
+      resolve(s);
+    });
+    s.once("error", reject);
+  });
+
+  // keep-alive a bit longer than the load balancer (60s), avoids random 502 errors
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   server.requestTimeout = 30_000;
   logger.info({ host: config.http.host, port: config.http.port }, "PayFlow API listening");
 
-  const shutdown = createShutdown({
-    logger,
-    timeoutMs: config.shutdown.timeoutMs,
-    onDraining: () => {
-      draining = true;
-    },
-    exit: (code) => process.exit(code),
-    steps: [
-      { name: "http", run: () => closeHttpServer(server) },
-      {
-        name: "redis",
-        run: async () => {
-          await redis.quit();
-        },
-      },
-      { name: "mongodb", run: () => mongo.close() },
-    ],
-  });
+  // stop taking new requests, finish the running ones, then close redis and mongo
+  const shutdown = async (reason: string, exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ reason }, "Graceful shutdown started");
+
+    // if closing takes too long, just exit
+    const timer = setTimeout(() => {
+      logger.fatal({ timeoutMs: config.shutdown.timeoutMs }, "Shutdown timed out; forcing exit");
+      process.exit(1);
+    }, config.shutdown.timeoutMs);
+    timer.unref();
+
+    let code = exitCode;
+    const steps: [string, () => Promise<unknown>][] = [
+      [
+        "http",
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.close((error) => {
+              if (error) reject(error);
+              else resolve();
+            });
+            server.closeIdleConnections();
+          }),
+      ],
+      ["redis", () => redis.quit()],
+      ["mongodb", disconnectDB],
+    ];
+
+    for (const [name, step] of steps) {
+      try {
+        await step();
+        logger.info({ step: name }, "Shutdown step completed");
+      } catch (error) {
+        code = 1;
+        logger.error({ err: error, step: name }, "Shutdown step failed");
+      }
+    }
+
+    clearTimeout(timer);
+    logger.info({ exitCode: code }, "Shutdown complete");
+    process.exit(code);
+  };
 
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
   process.once("SIGINT", () => void shutdown("SIGINT"));
@@ -84,8 +98,8 @@ const main = async (): Promise<void> => {
   });
 };
 
-main().catch((error: unknown) => {
-  // The logger may not exist yet (e.g. invalid config), so fall back to stderr.
+startServer().catch((error: unknown) => {
+  // logger may not exist yet (for example a bad .env), so use console
   console.error("PayFlow API failed to start:", error instanceof Error ? error.message : error);
   process.exit(1);
 });

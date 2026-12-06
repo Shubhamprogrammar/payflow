@@ -50,7 +50,6 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `REQUEST_BODY_LIMIT`                      | no       | `100kb`                 |                                               |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no       | `60000` / `300`         | Per-IP global limit                           |
 | `MONGODB_AUTO_INDEX`                      | no       | `true` outside prod     |                                               |
-| `SENTRY_DSN`                              | no       | –                       | Error tracking disabled when empty            |
 | `LOG_LEVEL`                               | no       | by env                  | `debug` dev, `info` prod, `silent` test       |
 | `HEALTH_CHECK_TIMEOUT_MS`                 | no       | `2000`                  |                                               |
 | `SHUTDOWN_TIMEOUT_MS`                     | no       | `10000`                 |                                               |
@@ -59,18 +58,19 @@ See [.env.example](.env.example). Every variable is validated at startup.
 
 ```text
 src/
-  config/          env validation, constants
-  modules/<name>/  domain / application / infrastructure / presentation
-  infrastructure/  MongoDB, Redis, HTTP lifecycle, logging, Sentry
-  middlewares/     request id, logging, security, rate limit, validation, errors
-  utils/           errors, money, schemas, timeout, responses
-  types/           API types, Express augmentation
-  app.ts           createApp(dependencies): no I/O
-  server.ts        composition root: config, connections, shutdown
-  instrument.ts    Sentry preload
-tests/             unit/ and integration/
-docker/            MongoDB replica-set bootstrap
-docs/              architecture, database, API, security, deployment, progress
+  config/        env, constants, logger, MongoDB (db.ts), Redis (redis.ts)
+  models/        Mongoose models (from Phase 2)
+  services/      business logic
+  controllers/   request handlers
+  routes/        Express routers
+  middlewares/   request id + logging, security + rate limit, errors
+  utils/         errors, responses, money, validation schemas
+  types/         API types, Express augmentation
+  app.ts         createApp(options): builds the Express app, no I/O
+  server.ts      connects MongoDB/Redis, starts the server, graceful shutdown
+tests/           unit/ and integration/
+docker/          MongoDB replica-set bootstrap
+docs/            architecture, database, API, security, deployment, progress
 ```
 
 ## Docs

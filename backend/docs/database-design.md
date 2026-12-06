@@ -7,7 +7,7 @@
 - **MongoDB 8.0** running as a **replica set**. Multi-document transactions require a replica set (or sharded cluster).
 - Local: single-node replica set `rs0` in Docker Compose (`docker/mongo/init-replica-set.js` initiates it idempotently from the healthcheck).
 - Production: MongoDB Atlas (replica set by default).
-- `connectMongo` runs `hello` at startup and **refuses to start** against a standalone server (`assertTransactionsSupported`).
+- `connectDB` runs `hello` at startup and **refuses to start** against a standalone server (`checkReplicaSet`).
 
 ### Connecting from the host
 
@@ -19,7 +19,7 @@ mongodb://127.0.0.1:27018/payflow?directConnection=true
 
 Inside Compose: `mongodb://mongo:27017/payflow?replicaSet=rs0`.
 
-## Connection settings (`src/infrastructure/database/mongo.ts`)
+## Connection settings (`src/config/db.ts`)
 
 | Option                     | Value      | Why                                                       |
 | -------------------------- | ---------- | --------------------------------------------------------- |
@@ -41,15 +41,17 @@ Product.find({ priceAmountPaise: mongoose.trusted({ $gte: min, $lte: max }) });
 
 Update documents (`$set`, `$inc`) are not filters and are unaffected. The integration test `enables sanitizeFilter against query-selector injection` demonstrates both behaviours.
 
-## Transactions (`src/infrastructure/database/transaction.ts`)
+## Transactions (`src/config/db.ts`)
 
-Use cases receive a `TransactionRunner`:
+Services call `runInTransaction`:
 
 ```ts
-type TransactionRunner = <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>;
+const order = await runInTransaction(async (session) => {
+  // every query gets { session }
+});
 ```
 
-It wraps `connection.transaction()` with `readConcern: snapshot`, `writeConcern: majority` and `readPreference: primary`. The driver retries the whole callback on `TransientTransactionError`, including write conflicts, and retries the commit on `UnknownTransactionCommitResult`.
+It wraps `mongoose.connection.transaction()` with `readConcern: snapshot`, `writeConcern: majority` and `readPreference: primary`. The driver retries the whole callback on `TransientTransactionError`, including write conflicts, and retries the commit on `UnknownTransactionCommitResult`.
 
 Rules:
 

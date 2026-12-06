@@ -1,39 +1,33 @@
 import { randomUUID } from "node:crypto";
-import { ConnectionStates, type Connection } from "mongoose";
+import mongoose, { ConnectionStates } from "mongoose";
+import type { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { connectMongo, createMongoHealthCheck } from "../../src/infrastructure/database/mongo.js";
-import { createRedisRateLimitStore } from "../../src/infrastructure/redis/rate-limit-store.js";
-import {
-  connectRedis,
-  createRedisHealthCheck,
-  type RedisClient,
-} from "../../src/infrastructure/redis/redis.js";
+import { checkMongoHealth, connectDB, disconnectDB } from "../../src/config/db.js";
+import { checkRedisHealth, connectRedis, createRateLimitStore } from "../../src/config/redis.js";
 import { buildTestApp, silentLogger, testConfig } from "../helpers/test-app.js";
 
 const redisUrl = inject("redisUrl");
 
 describe("readiness against real MongoDB", () => {
-  let connection: Connection;
-
   beforeAll(async () => {
     const uri = new URL(inject("mongoUri"));
     uri.pathname = `/payflow_it_${randomUUID().slice(0, 8)}`;
-    connection = await connectMongo({ uri: uri.toString(), autoIndex: true, logger: silentLogger });
+    await connectDB(uri.toString(), true, silentLogger);
   });
 
   afterAll(async () => {
-    if (connection.readyState === ConnectionStates.connected) await connection.close();
+    if (mongoose.connection.readyState === ConnectionStates.connected) await disconnectDB();
   });
 
   it("is ready while MongoDB is reachable and not ready after it goes away", async () => {
-    const app = buildTestApp({ healthChecks: { mongodb: createMongoHealthCheck(connection) } });
+    const app = buildTestApp({ healthChecks: { mongodb: checkMongoHealth } });
 
     const ready = await request(app).get("/api/v1/health/ready");
     expect(ready.status).toBe(200);
     expect(ready.body.data.checks.mongodb.status).toBe("up");
 
-    await connection.close();
+    await disconnectDB();
     const notReady = await request(app).get("/api/v1/health/ready");
     expect(notReady.status).toBe(503);
     expect(notReady.body.data.checks.mongodb.status).toBe("down");
@@ -41,14 +35,10 @@ describe("readiness against real MongoDB", () => {
 });
 
 describe.runIf(redisUrl)("Redis infrastructure", () => {
-  let redis: RedisClient;
+  let redis: Redis;
 
   beforeAll(async () => {
-    redis = await connectRedis({
-      url: redisUrl ?? "",
-      logger: silentLogger,
-      connectionName: "payflow-it",
-    });
+    redis = await connectRedis(redisUrl ?? "", silentLogger, "payflow-it");
   });
 
   afterAll(async () => {
@@ -56,7 +46,7 @@ describe.runIf(redisUrl)("Redis infrastructure", () => {
   });
 
   it("answers the health check", async () => {
-    await expect(createRedisHealthCheck(redis)()).resolves.toBeUndefined();
+    await expect(checkRedisHealth(redis)).resolves.toBeUndefined();
   });
 
   it("shares rate-limit counters across app instances through Redis", async () => {
@@ -65,11 +55,11 @@ describe.runIf(redisUrl)("Redis infrastructure", () => {
     // Two independent app instances = two backend replicas behind a load balancer.
     const instanceA = buildTestApp({
       config,
-      rateLimitStore: createRedisRateLimitStore(redis, prefix),
+      rateLimitStore: createRateLimitStore(redis, prefix),
     });
     const instanceB = buildTestApp({
       config,
-      rateLimitStore: createRedisRateLimitStore(redis, prefix),
+      rateLimitStore: createRateLimitStore(redis, prefix),
     });
 
     await request(instanceA).get("/api/v1/x").expect(404);

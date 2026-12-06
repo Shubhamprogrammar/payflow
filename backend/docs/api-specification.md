@@ -47,7 +47,7 @@ Base path: **`/api/v1`**. JSON only. A machine-readable OpenAPI document will be
 | `UNSUPPORTED_MEDIA_TYPE` | 415  | Body is not `application/json`                             |
 | `IDEMPOTENCY_CONFLICT`   | 422  | Idempotency-Key reused with a different payload (Phase 6)  |
 | `RATE_LIMITED`           | 429  | Too many requests; see `RateLimit` / `Retry-After` headers |
-| `INTERNAL_ERROR`         | 500  | Unexpected error (reported to Sentry)                      |
+| `INTERNAL_ERROR`         | 500  | Unexpected error (logged with the request id)              |
 | `SERVICE_UNAVAILABLE`    | 503  | Dependency unavailable                                     |
 
 ### Headers
@@ -60,7 +60,7 @@ Base path: **`/api/v1`**. JSON only. A machine-readable OpenAPI document will be
 
 ### Pagination (from Phase 2)
 
-Query: `page` (≥1, default 1), `limit` (1–100, default 20). Schema: `paginationQuerySchema` in `src/utils/schemas.ts`.
+Query: `page` (≥1, default 1), `limit` (1–100, default 20). Schema: `paginationQuerySchema` in `src/utils/validation.ts`.
 
 ## Implemented endpoints
 

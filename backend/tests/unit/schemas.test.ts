@@ -5,7 +5,7 @@ import {
   moneySchema,
   objectIdSchema,
   paginationQuerySchema,
-} from "../../src/utils/schemas.js";
+} from "../../src/utils/validation.js";
 import { describe, expect, it } from "vitest";
 
 describe("common request schemas", () => {

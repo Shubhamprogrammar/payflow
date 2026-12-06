@@ -43,7 +43,7 @@ All host ports are bound to `127.0.0.1`.
 2. `prod-deps`: `npm ci --omit=dev`.
 3. `runtime`: `node:22-alpine`, non-root `node` user, only compiled output + production `node_modules`.
 
-Entrypoint: `node --enable-source-maps --import ./dist/instrument.js dist/server.js`. Sentry is preloaded before the app.
+Entrypoint: `node --enable-source-maps dist/server.js`.
 
 ### Graceful shutdown
 
@@ -64,7 +64,6 @@ Server timeouts: `keepAliveTimeout` 65s (longer than typical 60s LB idle timeout
 | API       | Render or AWS (ECS/Fargate or App Runner) from the Docker image | Set `TRUST_PROXY=1` behind one LB; liveness → `/api/v1/health/live`, readiness → `/api/v1/health/ready` |
 | MongoDB   | MongoDB Atlas                                                   | Replica set; `MONGODB_AUTO_INDEX=false`; indexes built by a migration script                            |
 | Redis     | Managed Redis (Upstash / ElastiCache / Render Key Value)        | Must allow `noeviction` for BullMQ; use `rediss://`                                                     |
-| Errors    | Sentry                                                          | `SENTRY_DSN`                                                                                            |
 
 ## CI
 
