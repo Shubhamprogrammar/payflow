@@ -43,15 +43,16 @@ PayFlow is a **modular monolith**. There is one deployable API process organised
 
 The backend uses a flat MVC-style layout. A request goes `routes → controllers → services → models`.
 
-| Path           | Purpose                                                                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `config/`      | `env.ts` (Zod-validated config), `constants.ts`, `logger.ts`, `db.ts` (MongoDB connection, replica-set check, `runInTransaction`), `redis.ts` (Redis client, rate-limit store) |
-| `models/`      | Mongoose models (Phase 2+)                                                                                                                                                     |
-| `services/`    | Business logic. `health.service.ts`: `getLiveness`, `getReadiness` (concurrent checks with a timeout)                                                                          |
-| `controllers/` | Read the request, call a service, send the response. No business logic.                                                                                                        |
-| `routes/`      | Express routers that map URLs to controllers                                                                                                                                   |
-| `middlewares/` | `request.middleware.ts` (request id, HTTP logging), `security.middleware.ts` (helmet, CORS, rate limit, JSON-only), `error.middleware.ts` (404 + error handler)                |
-| `utils/`       | `errors.ts`, `response.ts`, `money.ts`, `validation.ts` (common Zod schemas + `validateRequest`)                                                                               |
+| Path           | Purpose                                                                                                                                                                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config/`      | `env.ts` (Zod-validated config), `constants.ts`, `logger.ts`, `db.ts` (MongoDB connection, replica-set check, `runInTransaction`), `redis.ts` (Redis client, rate-limit store)                                                                                 |
+| `models/`      | Mongoose models: `user`, `session` (refresh tokens), `auth-token` (email links), `seller`, `audit-log`                                                                                                                                                         |
+| `services/`    | Business logic: `health`, `auth` (passwords, tokens, sessions, email links), `user` (admin user management), `seller` (onboarding), `audit`, `email` (nodemailer or log fallback)                                                                              |
+| `controllers/` | Read the request, call a service, send the response. No business logic.                                                                                                                                                                                        |
+| `routes/`      | Express routers that map URLs to controllers                                                                                                                                                                                                                   |
+| `middlewares/` | `request.middleware.ts` (request id, HTTP logging), `security.middleware.ts` (helmet, CORS, rate limit, JSON-only), `auth.middleware.ts` (`requireAuth`, `requirePermission`, `requireRole`, `requireCsrfHeader`), `error.middleware.ts` (404 + error handler) |
+| `scripts/`     | One-off CLI scripts run on the server (`create-super-admin.ts`)                                                                                                                                                                                                |
+| `utils/`       | `errors.ts`, `response.ts`, `money.ts`, `validation.ts` (common Zod schemas + `validateRequest`)                                                                                                                                                               |
 
 ## HTTP request pipeline
 
@@ -65,7 +66,7 @@ Order matters and is fixed in `src/app.ts`:
 6. `rateLimiter`: per-IP, Redis-backed, fails open on store errors.
 7. _(Phase 7)_ **raw-body webhook routes**: before JSON parsing, so HMAC signatures can be verified over the exact bytes.
 8. `requireJson` + `express.json({ limit })`: 415 for non-JSON bodies, 413 over the limit.
-9. _(Phase 2+)_ feature routers under `/api/v1`.
+9. `cookieParser` (only the refresh-token cookie is read), then feature routers under `/api/v1`: `/auth` (with a stricter per-route auth rate limiter on credential endpoints), `/users`, `/sellers`, `/admin`. Protected routers start with `requireAuth`, then `requirePermission(...)` per route.
 10. `notFoundHandler` → `errorHandler`: single place that shapes error responses.
 
 Express 5 forwards rejected promises from async handlers to the error handler, so handlers need no try/catch.

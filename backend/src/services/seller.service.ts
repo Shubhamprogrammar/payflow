@@ -1,0 +1,209 @@
+import { z } from "zod";
+import { SELLER_BUSINESS_TYPES, SELLER_STATUSES } from "../config/constants.js";
+import { runInTransaction } from "../config/db.js";
+import { Seller, toPublicSeller } from "../models/seller.model.js";
+import { User } from "../models/user.model.js";
+import { conflict, forbidden, isDuplicateKeyError, notFound } from "../utils/errors.js";
+import { paginationQuerySchema } from "../utils/validation.js";
+import { recordAudit } from "./audit.service.js";
+import type { AuthUser, RequestMeta } from "./auth.service.js";
+
+// ---------- input schemas ----------
+
+export const sellerApplicationSchema = z.object({
+  businessName: z.string().trim().min(2).max(120),
+  businessType: z.enum(SELLER_BUSINESS_TYPES),
+  // E.164 style, e.g. +919876543210
+  phone: z
+    .string()
+    .trim()
+    .regex(/^\+[1-9]\d{7,14}$/, "Phone must be in international format, e.g. +919876543210"),
+  country: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2}$/, "Country must be a 2-letter ISO code, e.g. IN"),
+  description: z.string().trim().max(1000).optional(),
+});
+
+export const listSellersQuerySchema = paginationQuerySchema.extend({
+  status: z.enum(SELLER_STATUSES).optional(),
+});
+
+export const rejectSellerSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+
+export type SellerApplication = z.infer<typeof sellerApplicationSchema>;
+export type ListSellersQuery = z.infer<typeof listSellersQuerySchema>;
+
+// ---------- seller actions ----------
+
+export const applyAsSeller = async (
+  user: AuthUser,
+  input: SellerApplication,
+  meta: RequestMeta,
+) => {
+  if (user.role !== "CUSTOMER") throw conflict("Only customer accounts can apply as sellers");
+  if (!user.emailVerified) throw forbidden("Verify your email before applying as a seller");
+
+  const existing = await Seller.findOne({ userId: user.id });
+  if (existing && existing.status !== "REJECTED") {
+    throw conflict(`You already have a seller application (status: ${existing.status})`);
+  }
+
+  const fields = {
+    businessName: input.businessName,
+    businessType: input.businessType,
+    phone: input.phone,
+    country: input.country,
+    description: input.description ?? null,
+  };
+
+  return runInTransaction(async (session) => {
+    let seller;
+    if (existing) {
+      // a rejected seller may apply again with fixed details
+      seller = await Seller.findOneAndUpdate(
+        { _id: existing._id, status: "REJECTED" },
+        {
+          $set: {
+            ...fields,
+            status: "PENDING",
+            rejectionReason: null,
+            reviewedBy: null,
+            reviewedAt: null,
+          },
+        },
+        { returnDocument: "after", session },
+      );
+      if (!seller) throw conflict("Your seller application changed, try again");
+    } else {
+      try {
+        [seller] = await Seller.create([{ userId: user.id, ...fields }], { session });
+      } catch (error) {
+        // the same user applied twice at the same moment
+        if (isDuplicateKeyError(error)) throw conflict("You already have a seller application");
+        throw error;
+      }
+      if (!seller) throw new Error("Seller was not created");
+    }
+
+    await recordAudit(
+      {
+        actorId: user.id,
+        action: "seller.applied",
+        targetType: "Seller",
+        targetId: seller._id.toString(),
+        ip: meta.ip,
+        requestId: meta.requestId,
+      },
+      session,
+    );
+    return toPublicSeller(seller);
+  });
+};
+
+export const getMySellerProfile = async (userId: string) => {
+  const seller = await Seller.findOne({ userId });
+  if (!seller) throw notFound("You have not applied as a seller");
+  return toPublicSeller(seller);
+};
+
+// ---------- admin actions ----------
+
+export const listSellers = async (query: ListSellersQuery) => {
+  const filter = query.status ? { status: query.status } : {};
+  const [sellers, total] = await Promise.all([
+    Seller.find(filter)
+      .sort({ createdAt: 1 })
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit),
+    Seller.countDocuments(filter),
+  ]);
+  return { sellers: sellers.map(toPublicSeller), total };
+};
+
+export const getSellerById = async (sellerId: string) => {
+  const seller = await Seller.findById(sellerId);
+  if (!seller) throw notFound("Seller not found");
+  return toPublicSeller(seller);
+};
+
+// approving does two things together: the profile becomes APPROVED and the user
+// becomes a SELLER. if either fails, neither happens.
+export const approveSeller = async (actor: AuthUser, sellerId: string, meta: RequestMeta) => {
+  return runInTransaction(async (session) => {
+    const seller = await Seller.findOneAndUpdate(
+      { _id: sellerId, status: "PENDING" },
+      { $set: { status: "APPROVED", reviewedBy: actor.id, reviewedAt: new Date() } },
+      { returnDocument: "after", session },
+    );
+    if (!seller) {
+      const exists = await Seller.exists({ _id: sellerId }).session(session);
+      if (!exists) throw notFound("Seller not found");
+      throw conflict("Only pending applications can be approved");
+    }
+
+    // the user must still be a plain customer (not suspended, not made admin meanwhile)
+    const user = await User.findOneAndUpdate(
+      { _id: seller.userId, role: "CUSTOMER", status: "ACTIVE" },
+      { $set: { role: "SELLER" } },
+      { returnDocument: "after", session },
+    );
+    if (!user) throw conflict("The applicant is no longer an active customer");
+
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "seller.approved",
+        targetType: "Seller",
+        targetId: sellerId,
+        metadata: { userId: seller.userId.toString() },
+        ip: meta.ip,
+        requestId: meta.requestId,
+      },
+      session,
+    );
+    return toPublicSeller(seller);
+  });
+};
+
+export const rejectSeller = async (
+  actor: AuthUser,
+  sellerId: string,
+  reason: string,
+  meta: RequestMeta,
+) => {
+  return runInTransaction(async (session) => {
+    const seller = await Seller.findOneAndUpdate(
+      { _id: sellerId, status: "PENDING" },
+      {
+        $set: {
+          status: "REJECTED",
+          rejectionReason: reason,
+          reviewedBy: actor.id,
+          reviewedAt: new Date(),
+        },
+      },
+      { returnDocument: "after", session },
+    );
+    if (!seller) {
+      const exists = await Seller.exists({ _id: sellerId }).session(session);
+      if (!exists) throw notFound("Seller not found");
+      throw conflict("Only pending applications can be rejected");
+    }
+
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "seller.rejected",
+        targetType: "Seller",
+        targetId: sellerId,
+        metadata: { reason },
+        ip: meta.ip,
+        requestId: meta.requestId,
+      },
+      session,
+    );
+    return toPublicSeller(seller);
+  });
+};

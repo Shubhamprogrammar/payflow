@@ -53,3 +53,7 @@ export const forbidden = (message = "You do not have permission to perform this 
   createAppError("FORBIDDEN", message);
 export const notFound = (message = "Resource not found") => createAppError("NOT_FOUND", message);
 export const conflict = (message: string) => createAppError("CONFLICT", message);
+
+// mongodb error 11000 = a unique index rejected the write (e.g. two requests raced)
+export const isDuplicateKeyError = (error: unknown) =>
+  (error as { code?: unknown } | null)?.code === 11000;

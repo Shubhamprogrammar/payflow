@@ -19,6 +19,7 @@ const startServer = async () => {
     config,
     logger,
     rateLimitStore: createRateLimitStore(redis, "payflow:rl:global:"),
+    authRateLimitStore: createRateLimitStore(redis, "payflow:rl:auth:"),
     healthChecks: {
       mongodb: checkMongoHealth,
       redis: () => checkRedisHealth(redis),

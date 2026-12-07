@@ -49,6 +49,31 @@ const envSchema = z.object({
 
   HEALTH_CHECK_TIMEOUT_MS: z.coerce.number().int().positive().default(2_000),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+
+  // auth
+  JWT_ACCESS_SECRET: z.string().min(32, "JWT_ACCESS_SECRET must be at least 32 characters"),
+  JWT_ISSUER: z.string().default("payflow-api"),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  REFRESH_COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("strict"),
+  REFRESH_COOKIE_SECURE: booleanString.optional(),
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60_000),
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+
+  // links in emails point to the frontend
+  FRONTEND_URL: z.url({ protocol: /^https?$/ }).default("http://localhost:3000"),
+
+  // email (nodemailer smtp). without SMTP_HOST, emails are only written to the log (dev/test).
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(587),
+  SMTP_SECURE: booleanString.optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  EMAIL_FROM: z.string().default("PayFlow <no-reply@payflow.local>"),
 });
 
 // reads env variables, checks them and returns one config object
@@ -68,6 +93,20 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
     throw new Error(["Invalid environment configuration:", ...lines].join("\n"));
   }
   const env = result.data;
+  const isProduction = env.NODE_ENV === "production";
+  const cookieSecure = env.REFRESH_COOKIE_SECURE ?? isProduction;
+
+  // rules that depend on more than one variable
+  const problems: string[] = [];
+  if (isProduction && !env.SMTP_HOST) {
+    problems.push("  - SMTP_HOST: is required in production (emails would never be sent)");
+  }
+  if (env.REFRESH_COOKIE_SAME_SITE === "none" && !cookieSecure) {
+    problems.push("  - REFRESH_COOKIE_SECURE: must be true when REFRESH_COOKIE_SAME_SITE=none");
+  }
+  if (problems.length > 0) {
+    throw new Error(["Invalid environment configuration:", ...problems].join("\n"));
+  }
 
   let logLevel = env.LOG_LEVEL;
   if (!logLevel) {
@@ -78,7 +117,7 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
 
   return {
     env: env.NODE_ENV,
-    isProduction: env.NODE_ENV === "production",
+    isProduction,
     http: {
       host: env.HOST,
       port: env.PORT,
@@ -96,6 +135,29 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
     rateLimit: { windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX },
     health: { checkTimeoutMs: env.HEALTH_CHECK_TIMEOUT_MS },
     shutdown: { timeoutMs: env.SHUTDOWN_TIMEOUT_MS },
+    auth: {
+      jwtSecret: env.JWT_ACCESS_SECRET,
+      jwtIssuer: env.JWT_ISSUER,
+      accessTokenTtlSeconds: env.ACCESS_TOKEN_TTL_SECONDS,
+      refreshTokenTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+      cookieSameSite: env.REFRESH_COOKIE_SAME_SITE,
+      cookieSecure,
+      rateLimit: { windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS, max: env.AUTH_RATE_LIMIT_MAX },
+    },
+    frontendUrl: env.FRONTEND_URL.replace(/\/+$/, ""),
+    email: {
+      from: env.EMAIL_FROM,
+      smtp: env.SMTP_HOST
+        ? {
+            host: env.SMTP_HOST,
+            port: env.SMTP_PORT,
+            // port 465 uses TLS from the start, 587 upgrades with STARTTLS
+            secure: env.SMTP_SECURE ?? env.SMTP_PORT === 465,
+            user: env.SMTP_USER,
+            pass: env.SMTP_PASS,
+          }
+        : undefined,
+    },
   };
 };
 

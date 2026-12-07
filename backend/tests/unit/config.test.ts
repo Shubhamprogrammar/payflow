@@ -4,6 +4,7 @@ import { loadConfig } from "../../src/config/env.js";
 const base = {
   MONGODB_URI: "mongodb://localhost:27018/payflow",
   REDIS_URL: "redis://localhost:6380",
+  JWT_ACCESS_SECRET: "a-test-secret-that-is-at-least-32-chars",
 };
 
 describe("loadConfig", () => {
@@ -18,7 +19,7 @@ describe("loadConfig", () => {
   });
 
   it("disables autoIndex and uses info logging in production", () => {
-    const config = loadConfig({ ...base, NODE_ENV: "production" });
+    const config = loadConfig({ ...base, NODE_ENV: "production", SMTP_HOST: "smtp.example.com" });
     expect(config.isProduction).toBe(true);
     expect(config.mongo.autoIndex).toBe(false);
     expect(config.log.level).toBe("info");
@@ -39,6 +40,33 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, CORS_ORIGINS: "*" })).toThrow(/CORS_ORIGINS/);
     expect(() => loadConfig({ ...base, CORS_ORIGINS: "https://a.com/path" })).toThrow(
       /CORS_ORIGINS/,
+    );
+  });
+
+  it("builds the auth and email config", () => {
+    const config = loadConfig(base);
+    expect(config.auth.accessTokenTtlSeconds).toBe(900);
+    expect(config.auth.cookieSameSite).toBe("strict");
+    expect(config.auth.cookieSecure).toBe(false);
+    expect(config.email.smtp).toBeUndefined();
+
+    const prod = loadConfig({
+      ...base,
+      NODE_ENV: "production",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_PORT: "465",
+      FRONTEND_URL: "https://payflow.example.com/",
+    });
+    expect(prod.auth.cookieSecure).toBe(true);
+    expect(prod.email.smtp).toMatchObject({ host: "smtp.example.com", port: 465, secure: true });
+    expect(prod.frontendUrl).toBe("https://payflow.example.com");
+  });
+
+  it("rejects weak or inconsistent auth settings", () => {
+    expect(() => loadConfig({ ...base, JWT_ACCESS_SECRET: "short" })).toThrow(/JWT_ACCESS_SECRET/);
+    expect(() => loadConfig({ ...base, NODE_ENV: "production" })).toThrow(/SMTP_HOST/);
+    expect(() => loadConfig({ ...base, REFRESH_COOKIE_SAME_SITE: "none" })).toThrow(
+      /REFRESH_COOKIE_SECURE/,
     );
   });
 

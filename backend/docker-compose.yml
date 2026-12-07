@@ -56,6 +56,15 @@ services:
       REDIS_URL: redis://redis:6379
       CORS_ORIGINS: http://localhost:3000
       LOG_LEVEL: info
+      # values come from backend/.env (compose reads it for ${...}). the api refuses
+      # to start without JWT_ACCESS_SECRET and SMTP_HOST in production.
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      EMAIL_FROM: ${EMAIL_FROM:-PayFlow <no-reply@payflow.local>}
     ports:
       - "127.0.0.1:4000:4000"
     depends_on:

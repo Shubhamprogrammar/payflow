@@ -81,11 +81,65 @@ These apply to every collection added in later phases:
 - Inventory decrements use conditional atomic updates (`{ available: { $gte: qty } }` + `$inc`), never read-modify-write.
 - Posted ledger entries and order snapshots are append-only; corrections are new reversal records.
 
+## Phase 2 collections
+
+### `users` (`models/user.model.ts`)
+
+| Field               | Type                                               | Notes                                                                                             |
+| ------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `email`             | string, **unique**, lowercase, trimmed             | Case-insensitive uniqueness by normalising on write                                               |
+| `name`              | string (≤100)                                      |                                                                                                   |
+| `passwordHash`      | string, `select: false`                            | Argon2id. Never returned unless a query asks for `+passwordHash`                                  |
+| `role`              | `CUSTOMER` \| `SELLER` \| `ADMIN` \| `SUPER_ADMIN` | Always `CUSTOMER` on sign-up                                                                      |
+| `status`            | `ACTIVE` \| `SUSPENDED`                            |                                                                                                   |
+| `emailVerifiedAt`   | date \| null                                       |                                                                                                   |
+| `passwordChangedAt` | date \| null                                       | Informational                                                                                     |
+| `tokensValidAfter`  | date \| null                                       | Access tokens with `iat` before this are rejected (password change/reset, logout-all, suspension) |
+| `lastLoginAt`       | date \| null                                       |                                                                                                   |
+
+Indexes: `{ email: 1 }` unique; `{ role: 1, status: 1, createdAt: -1 }` (admin list).
+
+### `sessions` (`models/session.model.ts`)
+
+One document per refresh token. Only `sha256(token)` is stored.
+
+| Field             | Notes                                                                     |
+| ----------------- | ------------------------------------------------------------------------- |
+| `userId`          | ref `User`                                                                |
+| `familyId`        | UUID shared by all tokens of one login (rotation chain)                   |
+| `tokenHash`       | **unique**                                                                |
+| `expiresAt`       | **TTL index** (`expireAfterSeconds: 0`): MongoDB deletes expired sessions |
+| `usedAt`          | Set atomically when the token is exchanged (rotation gate)                |
+| `revokedAt`       | Logout, reuse detection, password reset, suspension                       |
+| `userAgent`, `ip` | For the user's own information / investigations                           |
+
+Indexes: `tokenHash` unique, `expiresAt` TTL, `{ userId: 1, revokedAt: 1 }`, `{ familyId: 1 }`.
+
+Rotation is a single conditional `findOneAndUpdate({ tokenHash, usedAt: null, revokedAt: null, expiresAt > now }, { $set: { usedAt: now } })`, so of N concurrent refreshes with the same token exactly one wins (tested).
+
+### `authTokens` (`models/auth-token.model.ts`)
+
+One-time email tokens: `type` (`EMAIL_VERIFICATION` \| `PASSWORD_RESET`), `tokenHash` (**unique**), `expiresAt` (**TTL**), `usedAt`. Consumed with the same conditional-update pattern. Issuing a new token marks the user's previous unused tokens of that type as used. Index `{ userId: 1, type: 1, usedAt: 1 }`.
+
+> `sessions` and `authTokens` are not in the brief's collection list; they are the storage the refresh-token and email-link features need.
+
+### `sellers` (`models/seller.model.ts`)
+
+`userId` (**unique**, one profile per user), `businessName`, `businessType` (`INDIVIDUAL`/`PARTNERSHIP`/`COMPANY`), `phone` (E.164), `country` (ISO-2), `description`, `status` (`PENDING`/`APPROVED`/`REJECTED`/`SUSPENDED`), `rejectionReason`, `reviewedBy`, `reviewedAt`. Index `{ status: 1, createdAt: 1 }` (review queue). KYC documents and payout account details arrive with stores and settlements (Phases 3 and 9).
+
+Approval is one transaction: `Seller {status: PENDING → APPROVED}` and `User {role: CUSTOMER → SELLER, status: ACTIVE}`, both conditional, plus the audit row.
+
+### `auditLogs` (`models/audit-log.model.ts`)
+
+`actorId` (null for system/anonymous), `action`, `targetType`, `targetId`, `metadata`, `ip`, `requestId`, `createdAt` (no `updatedAt`). Mongoose `pre` hooks reject every update/delete query, so the application can only append. Indexes: `{ actorId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`.
+
+When an audited change runs in a transaction, the audit row is written in the same transaction, so a rolled-back change never leaves an audit entry.
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                   |
 | ----- | --------------------------------------------------------------------------------------------- |
-| 2     | `users`, `sellers`, `auditLogs`                                                               |
+| 2 ✅  | `users`, `sessions`, `authTokens`, `sellers`, `auditLogs`                                     |
 | 3     | `stores`, `products`, `carts`, `entitlements` (schema), `bookings` (slots)                    |
 | 4     | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `commissionRules`, `outboxEvents` |
 | 5–6   | `payments`, `paymentAttempts`, `idempotencyRecords`, `paymentProviderConfigs`                 |

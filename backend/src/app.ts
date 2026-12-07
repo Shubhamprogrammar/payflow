@@ -1,3 +1,4 @@
+import cookieParser from "cookie-parser";
 import express from "express";
 import type { Store } from "express-rate-limit";
 import { API_PREFIX } from "./config/constants.js";
@@ -11,7 +12,12 @@ import {
   requireJson,
   securityHeaders,
 } from "./middlewares/security.middleware.js";
+import { adminRoutes } from "./routes/admin.routes.js";
+import { authRoutes } from "./routes/auth.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { sellerRoutes } from "./routes/seller.routes.js";
+import { userRoutes } from "./routes/user.routes.js";
+import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
 
 interface AppOptions {
@@ -20,12 +26,33 @@ interface AppOptions {
   healthChecks: HealthChecks;
   // redis store in real server, tests can leave it out
   rateLimitStore?: Store;
+  // separate redis store for the stricter auth limit
+  authRateLimitStore?: Store;
+  // tests pass a fake one to read the emails
+  sendEmail?: SendEmail;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
 // so tests can create the app with fake health checks.
-export const createApp = ({ config, logger, healthChecks, rateLimitStore }: AppOptions) => {
+export const createApp = ({
+  config,
+  logger,
+  healthChecks,
+  rateLimitStore,
+  authRateLimitStore,
+  sendEmail,
+}: AppOptions) => {
   const app = express();
+  const authDeps = {
+    config,
+    logger,
+    sendEmail: sendEmail ?? createEmailSender(config, logger),
+  };
+  const authLimiter = rateLimiter(
+    config.auth.rateLimit.windowMs,
+    config.auth.rateLimit.max,
+    authRateLimitStore,
+  );
 
   app.disable("x-powered-by");
   app.set("trust proxy", config.http.trustProxy);
@@ -50,8 +77,14 @@ export const createApp = ({ config, logger, healthChecks, rateLimitStore }: AppO
 
   app.use(requireJson);
   app.use(express.json({ limit: config.http.bodyLimit, strict: true }));
+  // only the refresh token cookie is read, by the /auth routes
+  app.use(cookieParser());
 
-  // TODO (phase 2+): mount feature routes here, e.g. app.use(`${API_PREFIX}/auth`, authRoutes)
+  // feature routes
+  app.use(`${API_PREFIX}/auth`, authRoutes(authDeps, authLimiter));
+  app.use(`${API_PREFIX}/users`, userRoutes(config));
+  app.use(`${API_PREFIX}/sellers`, sellerRoutes(config));
+  app.use(`${API_PREFIX}/admin`, adminRoutes(config));
 
   // these two must stay last
   app.use(notFoundHandler);

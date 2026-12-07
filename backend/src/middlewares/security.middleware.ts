@@ -21,7 +21,13 @@ export const corsPolicy = (allowedOrigins: string[]) =>
     origin: allowedOrigins,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", HEADERS.IDEMPOTENCY_KEY, HEADERS.REQUEST_ID],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      HEADERS.IDEMPOTENCY_KEY,
+      HEADERS.REQUEST_ID,
+      HEADERS.CSRF,
+    ],
     exposedHeaders: [HEADERS.REQUEST_ID, "RateLimit", "RateLimit-Policy", "Retry-After"],
     maxAge: 600,
   });

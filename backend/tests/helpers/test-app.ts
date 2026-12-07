@@ -7,6 +7,7 @@ export const TEST_ENV = {
   MONGODB_URI: "mongodb://127.0.0.1:1/unused",
   REDIS_URL: "redis://127.0.0.1:1",
   CORS_ORIGINS: "http://localhost:3000",
+  JWT_ACCESS_SECRET: "test-secret-that-is-at-least-32-characters-long",
 };
 
 export const testConfig = (overrides: Record<string, string> = {}) =>

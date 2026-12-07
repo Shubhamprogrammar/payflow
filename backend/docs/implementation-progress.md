@@ -1,5 +1,55 @@
 # Implementation progress
 
+> **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
+
+## Phase 2: Authentication ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Users**: registration (always `CUSTOMER`), login, `/auth/me`. Argon2id hashing with re-hash on login, constant-time-ish login for unknown emails.
+- **Tokens**: 15-min HS256 access JWT (`jose`) in the body; 30-day refresh token in an httpOnly cookie scoped to `/api/v1/auth`, stored hashed in `sessions`. Rotation on every refresh (atomic), family revocation on reuse after a 10 s grace window. CSRF header required on cookie endpoints.
+- **Logout**: this device (`/auth/logout`), every device incl. live access tokens (`/auth/logout-all` via `tokensValidAfter`).
+- **Email verification and password reset**: one-time hashed tokens with TTL (24 h / 30 min), atomic consumption, superseded by newer links. Reset revokes all sessions. Change password keeps the current device logged in and logs out the others.
+- **Email delivery**: nodemailer SMTP (`SMTP_*`); without `SMTP_HOST` emails are logged (dev/test only, production refuses to start).
+- **Roles and permissions**: `PERMISSIONS` + `ROLE_PERMISSIONS` in `constants.ts`; `requireAuth`, `requirePermission`, `requireRole` middlewares. User loaded per request so suspension and role changes apply immediately.
+- **Admin controls**: list/search/filter users, view user, change role (admin roles only by super admin, no self-change, SELLER only through approval), suspend (kills sessions and tokens) / reactivate.
+- **Seller onboarding**: apply (verified email required), view own application, admin list/review, approve (transaction: seller APPROVED + user SELLER + audit), reject with reason, re-apply after rejection.
+- **Audit logs**: append-only `auditLogs`, written in the same transaction as the change; `GET /admin/audit-logs` for super admins.
+- **Super admin bootstrap**: `npm run create-super-admin`.
+- **Auth rate limit**: separate Redis store (`payflow:rl:auth:`), 20 requests / 15 min / IP on credential and email endpoints.
+- **Docs**: API spec (all new endpoints, roles table), database design (5 collections), security (controls + trade-offs), architecture, README, `.env.example`. Frontend `types/api.ts` updated with auth/user/seller shapes.
+
+### Files
+
+- Created: `src/models/{user,session,auth-token,seller,audit-log}.model.ts`, `src/services/{auth,user,seller,audit,email}.service.ts`, `src/controllers/{auth,user,seller,admin}.controller.ts`, `src/routes/{auth,user,seller,admin}.routes.ts`, `src/middlewares/auth.middleware.ts`, `src/scripts/create-super-admin.ts`, `tests/helpers/auth.ts`, `tests/unit/auth.test.ts`, `tests/integration/{auth,admin}.test.ts`.
+- Modified: `src/app.ts`, `src/server.ts`, `src/config/{constants,env,logger}.ts`, `src/middlewares/security.middleware.ts` (CSRF header in CORS), `src/utils/{errors,response}.ts`, `src/types/express.d.ts`, `tests/helpers/test-app.ts`, `tests/unit/config.test.ts`, `package.json` (+ `argon2`, `jose`, `cookie-parser`, `nodemailer`, `@types/cookie-parser`; `create-super-admin` script), `.env.example`, `docker-compose.yml` (auth/SMTP env passed to the API container), docs, `frontend/types/api.ts`.
+- Removed: `src/models/.gitkeep`.
+
+### Tests executed (2026-12-07)
+
+| Check                                                        | Result                                                                                                                                                                    |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run format:check`                                       | ✅ clean                                                                                                                                                                  |
+| `npm run typecheck`                                          | ✅ 0 errors                                                                                                                                                               |
+| `npm run lint`                                               | ✅ 0 problems                                                                                                                                                             |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`             | ✅ 131 / 131 (11 files), 0 skipped                                                                                                                                        |
+| `npm run build`                                              | ✅                                                                                                                                                                        |
+| Smoke test: real `server.ts` + Redis + in-memory replica set | ✅ super admin script, register → httpOnly cookie → refresh → dev-logged verification link → verify → audit log listing; no passwords in logs; auth limiter keys in Redis |
+
+New tests (63): 20 unit (permissions map, `canManageRole`, Argon2id, token generation/hashing, JWT valid/expired/tampered/wrong secret/`none`/wrong issuer, register schema normalisation + mass assignment, auth config validation) and 43 integration: register (cookie flags, hash at rest, mass assignment, duplicate incl. casing, **3 concurrent same-email registrations → one account**), login (same error for unknown email/wrong password, failed-login audit, forged tokens, suspended user with pre-issued token), refresh (CSRF required, rotation, **3 concurrent refreshes → exactly one wins**, **reuse after grace → family revoked + audited**), logout / logout-all (kills live access tokens), email verification (once, superseded links, resend after verify), password reset (same response for unknown email, revokes everything, single use), change password, auth rate limit (429), RBAC (customer/seller 403 on admin routes, audit logs super-admin only, **role change effective immediately on an existing token**), admin rules (admin cannot promote/suspend admins, self role change, SELLER role via approval only), search treats regex characters literally, suspend/reactivate, seller apply → approve (role switches on the same token), **3 concurrent approvals → one**, **approval rolled back when the applicant is suspended**, reject → re-apply, sellers/admins cannot apply.
+
+### Known issues
+
+- **Compose MongoDB does not start on this machine**: `mongo:8.0` refuses to run on Linux kernel ≥ 6.19 (SERVER-121912). Tests use `mongodb-memory-server` (mongod 8.2.6), which works. Suggested fix: bump the Compose image to `mongo:8.2` (not done, awaiting approval).
+- OpenAPI generation still deferred (decision: hand-written spec for now).
+- Auth rate limiter fails open when Redis is down (same as the global limiter).
+- No frontend auth pages yet (decision: backend only this phase). The frontend must use `credentials: "include"`, keep the access token in memory, send `X-PayFlow-CSRF: 1` on refresh/logout, and make refresh single-flight across tabs.
+- Seller `SUSPENDED` status exists in the schema but there is no endpoint for it yet (seller management, Phase 3).
+
+### Next recommended milestone
+
+**Phase 3: Marketplace** (stores, physical/digital products, services, inventory, availability, search, cart), building on `requirePermission` and seller ownership checks.
+
 ## Phase 1: Foundation ✅ (2026-12-05)
 
 ### Completed tasks

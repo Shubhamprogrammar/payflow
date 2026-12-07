@@ -8,3 +8,11 @@ export const sendSuccess = (res: Response, statusCode: number, data: unknown, me
     res.status(statusCode).json({ success: true, data, meta });
   }
 };
+
+// meta block for paginated lists
+export const paginationMeta = (page: number, limit: number, total: number) => ({
+  page,
+  limit,
+  total,
+  totalPages: Math.ceil(total / limit),
+});
