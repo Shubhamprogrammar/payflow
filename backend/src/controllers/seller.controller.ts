@@ -9,8 +9,11 @@ import {
   listSellers,
   listSellersQuerySchema,
   rejectSeller,
+  reactivateSeller,
   rejectSellerSchema,
   sellerApplicationSchema,
+  suspendSeller,
+  suspendSellerSchema,
 } from "../services/seller.service.js";
 import { paginationMeta, sendSuccess } from "../utils/response.js";
 import { objectIdSchema, validateRequest } from "../utils/validation.js";
@@ -54,4 +57,22 @@ export const reject = async (req: Request, res: Response) => {
   const { params, body } = validateRequest(req, { params: idParams, body: rejectSellerSchema });
   const seller = await rejectSeller(getAuth(res), params.id, body.reason, getRequestMeta(req, res));
   sendSuccess(res, 200, seller);
+};
+
+// POST /sellers/:id/suspend
+export const suspend = async (req: Request, res: Response) => {
+  const { params, body } = validateRequest(req, { params: idParams, body: suspendSellerSchema });
+  const seller = await suspendSeller(
+    getAuth(res),
+    params.id,
+    body.reason,
+    getRequestMeta(req, res),
+  );
+  sendSuccess(res, 200, seller);
+};
+
+// POST /sellers/:id/reactivate
+export const reactivate = async (req: Request, res: Response) => {
+  const { params } = validateRequest(req, { params: idParams });
+  sendSuccess(res, 200, await reactivateSeller(getAuth(res), params.id, getRequestMeta(req, res)));
 };

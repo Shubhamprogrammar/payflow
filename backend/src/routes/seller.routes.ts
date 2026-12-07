@@ -16,6 +16,8 @@ export const sellerRoutes = (config: AppConfig) => {
   router.get("/:id", requirePermission("sellers:read"), controller.getOne);
   router.post("/:id/approve", requirePermission("sellers:review"), controller.approve);
   router.post("/:id/reject", requirePermission("sellers:review"), controller.reject);
+  router.post("/:id/suspend", requirePermission("sellers:review"), controller.suspend);
+  router.post("/:id/reactivate", requirePermission("sellers:review"), controller.reactivate);
 
   return router;
 };

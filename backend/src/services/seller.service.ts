@@ -1,7 +1,10 @@
+import mongoose, { type ClientSession } from "mongoose";
 import { z } from "zod";
 import { SELLER_BUSINESS_TYPES, SELLER_STATUSES } from "../config/constants.js";
 import { runInTransaction } from "../config/db.js";
+import { Product } from "../models/product.model.js";
 import { Seller, toPublicSeller } from "../models/seller.model.js";
+import { Store } from "../models/store.model.js";
 import { User } from "../models/user.model.js";
 import { conflict, forbidden, isDuplicateKeyError, notFound } from "../utils/errors.js";
 import { paginationQuerySchema } from "../utils/validation.js";
@@ -31,9 +34,45 @@ export const listSellersQuerySchema = paginationQuerySchema.extend({
 });
 
 export const rejectSellerSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+export const suspendSellerSchema = rejectSellerSchema;
 
 export type SellerApplication = z.infer<typeof sellerApplicationSchema>;
 export type ListSellersQuery = z.infer<typeof listSellersQuerySchema>;
+
+// ---------- helpers used by other services ----------
+
+// the seller profile of a logged-in user, only if it is approved. store and
+// product management start with this, so a suspended seller is locked out at once.
+export const getApprovedSeller = async (userId: string) => {
+  const seller = await Seller.findOne({ userId });
+  if (seller?.status !== "APPROVED") throw forbidden("Your seller account is not active");
+  return seller;
+};
+
+// products are shown in the catalogue only while their store is ACTIVE and the
+// seller is APPROVED. we copy that into product.storeVisible so the catalogue
+// query stays simple. call this (inside the same transaction) whenever a store or
+// seller status changes.
+export const syncSellerVisibility = async (sellerId: string, session: ClientSession) => {
+  const seller = await Seller.findById(sellerId).session(session);
+  const stores = await Store.find({ sellerId }).session(session);
+  const openStoreIds = stores.filter((s) => s.status === "ACTIVE").map((s) => s._id);
+
+  if (seller?.status !== "APPROVED") {
+    await Product.updateMany({ sellerId }, { $set: { storeVisible: false } }, { session });
+    return;
+  }
+  await Product.updateMany(
+    { sellerId, storeId: mongoose.trusted({ $in: openStoreIds }) },
+    { $set: { storeVisible: true } },
+    { session },
+  );
+  await Product.updateMany(
+    { sellerId, storeId: mongoose.trusted({ $nin: openStoreIds }) },
+    { $set: { storeVisible: false } },
+    { session },
+  );
+};
 
 // ---------- seller actions ----------
 
@@ -199,6 +238,70 @@ export const rejectSeller = async (
         targetType: "Seller",
         targetId: sellerId,
         metadata: { reason },
+        ip: meta.ip,
+        requestId: meta.requestId,
+      },
+      session,
+    );
+    return toPublicSeller(seller);
+  });
+};
+
+// an admin takes a seller off the marketplace: their stores and products
+// disappear from the catalogue and they can no longer manage them
+export const suspendSeller = async (
+  actor: AuthUser,
+  sellerId: string,
+  reason: string,
+  meta: RequestMeta,
+) => {
+  return runInTransaction(async (session) => {
+    const seller = await Seller.findOneAndUpdate(
+      { _id: sellerId, status: "APPROVED" },
+      { $set: { status: "SUSPENDED" } },
+      { returnDocument: "after", session },
+    );
+    if (!seller) {
+      const exists = await Seller.exists({ _id: sellerId }).session(session);
+      if (!exists) throw notFound("Seller not found");
+      throw conflict("Only approved sellers can be suspended");
+    }
+    await syncSellerVisibility(sellerId, session);
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "seller.suspended",
+        targetType: "Seller",
+        targetId: sellerId,
+        metadata: { reason },
+        ip: meta.ip,
+        requestId: meta.requestId,
+      },
+      session,
+    );
+    return toPublicSeller(seller);
+  });
+};
+
+export const reactivateSeller = async (actor: AuthUser, sellerId: string, meta: RequestMeta) => {
+  return runInTransaction(async (session) => {
+    const seller = await Seller.findOneAndUpdate(
+      { _id: sellerId, status: "SUSPENDED" },
+      { $set: { status: "APPROVED" } },
+      { returnDocument: "after", session },
+    );
+    if (!seller) {
+      const exists = await Seller.exists({ _id: sellerId }).session(session);
+      if (!exists) throw notFound("Seller not found");
+      throw conflict("Seller is not suspended");
+    }
+    await syncSellerVisibility(sellerId, session);
+    await recordAudit(
+      {
+        actorId: actor.id,
+        action: "seller.reactivated",
+        targetType: "Seller",
+        targetId: sellerId,
         ip: meta.ip,
         requestId: meta.requestId,
       },

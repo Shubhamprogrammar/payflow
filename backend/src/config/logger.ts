@@ -17,6 +17,8 @@ const hiddenFields = [
   "*.currentPassword",
   "*.newPassword",
   "*.pass",
+  "*.apiSecret",
+  "*.api_secret",
   "*.secret",
   "*.apiKey",
   "*.keySecret",

@@ -14,11 +14,16 @@ import {
 } from "./middlewares/security.middleware.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
+import { cartRoutes } from "./routes/cart.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { productRoutes } from "./routes/product.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
+import { storeRoutes } from "./routes/store.routes.js";
+import { uploadRoutes } from "./routes/upload.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
 import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
+import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
 
 interface AppOptions {
   config: AppConfig;
@@ -30,6 +35,8 @@ interface AppOptions {
   authRateLimitStore?: Store;
   // tests pass a fake one to read the emails
   sendEmail?: SendEmail;
+  // tests pass a fake one so nothing is uploaded to cloudinary
+  storage?: FileStorage;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
@@ -41,12 +48,18 @@ export const createApp = ({
   rateLimitStore,
   authRateLimitStore,
   sendEmail,
+  storage,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
     config,
     logger,
     sendEmail: sendEmail ?? createEmailSender(config, logger),
+  };
+  const marketplaceDeps = {
+    config,
+    logger,
+    storage: storage ?? createCloudinaryStorage(config),
   };
   const authLimiter = rateLimiter(
     config.auth.rateLimit.windowMs,
@@ -75,6 +88,9 @@ export const createApp = ({
 
   // TODO (phase 7): webhook routes need the raw body, mount them here before express.json()
 
+  // file uploads are multipart, so they come before the json-only rule
+  app.use(API_PREFIX, uploadRoutes(marketplaceDeps));
+
   app.use(requireJson);
   app.use(express.json({ limit: config.http.bodyLimit, strict: true }));
   // only the refresh token cookie is read, by the /auth routes
@@ -84,7 +100,10 @@ export const createApp = ({
   app.use(`${API_PREFIX}/auth`, authRoutes(authDeps, authLimiter));
   app.use(`${API_PREFIX}/users`, userRoutes(config));
   app.use(`${API_PREFIX}/sellers`, sellerRoutes(config));
-  app.use(`${API_PREFIX}/admin`, adminRoutes(config));
+  app.use(`${API_PREFIX}/stores`, storeRoutes(marketplaceDeps));
+  app.use(`${API_PREFIX}/products`, productRoutes(marketplaceDeps));
+  app.use(`${API_PREFIX}/cart`, cartRoutes(config));
+  app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));
 
   // these two must stay last
   app.use(notFoundHandler);

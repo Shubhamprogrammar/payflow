@@ -22,6 +22,11 @@ export const PERMISSIONS = [
   "sellers:read",
   "sellers:review",
   "audit-logs:read",
+  // phase 3: marketplace
+  "stores:manage-own",
+  "products:manage-own",
+  "catalog:moderate",
+  "cart:use",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -31,11 +36,13 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "users:change-role",
   "sellers:read",
   "sellers:review",
+  "catalog:moderate",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  CUSTOMER: ["sellers:apply"],
-  SELLER: [],
+  CUSTOMER: ["sellers:apply", "cart:use"],
+  // sellers can shop too (but not from their own stores, see cart.service)
+  SELLER: ["stores:manage-own", "products:manage-own", "cart:use"],
   ADMIN: ADMIN_PERMISSIONS,
   // super admin can do everything
   SUPER_ADMIN: [...PERMISSIONS],
@@ -54,6 +61,65 @@ export const REFRESH_COOKIE_PATH = `${API_PREFIX}/auth`;
 // one-time links sent by email
 export const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+
+// ---------- marketplace (phase 3) ----------
+
+// INACTIVE = closed by the seller, SUSPENDED = closed by an admin
+export const STORE_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"] as const;
+export type StoreStatus = (typeof STORE_STATUSES)[number];
+
+export const PRODUCT_TYPES = ["PHYSICAL", "DIGITAL", "SERVICE"] as const;
+export type ProductType = (typeof PRODUCT_TYPES)[number];
+
+// BLOCKED = taken down by an admin, only an admin can undo it
+export const PRODUCT_STATUSES = ["DRAFT", "PUBLISHED", "ARCHIVED", "BLOCKED"] as const;
+export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
+
+// a fixed list is enough for now, a categories collection can come later
+export const PRODUCT_CATEGORIES = [
+  "electronics",
+  "fashion",
+  "home",
+  "books",
+  "beauty",
+  "sports",
+  "toys",
+  "grocery",
+  "health",
+  "art",
+  "music",
+  "software",
+  "courses",
+  "templates",
+  "consulting",
+  "fitness",
+  "repairs",
+  "other",
+] as const;
+
+export const SERVICE_LOCATIONS = ["ONLINE", "IN_PERSON"] as const;
+
+export const MARKETPLACE_LIMITS = {
+  STORES_PER_SELLER: 5,
+  VARIANTS_PER_PRODUCT: 50,
+  IMAGES_PER_PRODUCT: 8,
+  CART_LINES: 50,
+  CART_QUANTITY_PER_LINE: 10,
+  // biggest range for GET /products/:id/slots
+  SLOT_QUERY_DAYS: 31,
+};
+
+// we check the real type from the file bytes, never the name or the browser's claim
+export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const ALLOWED_DIGITAL_FILE_TYPES = [
+  "application/pdf",
+  "application/zip",
+  "application/epub+zip",
+  "audio/mpeg",
+  "video/mp4",
+  "image/jpeg",
+  "image/png",
+];
 
 // we store all money in paise (or cents) as whole numbers
 export const SUPPORTED_CURRENCIES = ["INR", "USD"] as const;

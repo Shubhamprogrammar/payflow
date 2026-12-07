@@ -81,3 +81,29 @@ export const validateRequest = <B = undefined, Q = undefined, P = undefined>(
   // if we reach here every schema passed
   return { body: body as B, query: query as Q, params: params as P };
 };
+
+// ---------- slugs ----------
+
+// "Asha's Crafts & Co." -> "ashas-crafts-co"
+export const slugify = (text: string) =>
+  text
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "") // é -> e
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/g, "");
+
+// words that are also route names, so a store called "mine" would be unreachable
+const RESERVED_SLUGS = ["mine", "new", "admin", "api", "search"];
+
+export const slugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3)
+  .max(60)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and single dashes")
+  .refine((slug) => !RESERVED_SLUGS.includes(slug), "This name is reserved");

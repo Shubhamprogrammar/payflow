@@ -51,12 +51,31 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 - **Dev email fallback:** without `SMTP_HOST`, emails including their one-time links are written to the log. `loadConfig` refuses to start production without `SMTP_HOST`.
 - **Cross-site deployment:** Vercel + Render are different sites, so production needs `REFRESH_COOKIE_SAME_SITE=none` + `Secure`. The CSRF header and CORS allowlist are what protect the cookie endpoints then.
 
+## Marketplace (Phase 3)
+
+| Area                  | Control                                                                                                                                                                                       | Where                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Upload type           | The real type is detected from the file's bytes (`file-type`); the file name and the client's `Content-Type` are ignored. Images: JPEG/PNG/WebP. Digital files: PDF/ZIP/EPUB/MP3/MP4/JPEG/PNG | `storage.service.ts` (`detectFileType`)     |
+| Upload size           | multer memory storage with a hard byte limit (`UPLOAD_IMAGE_MAX_BYTES` 5 MB, `UPLOAD_FILE_MAX_BYTES` 10 MB), one file per request, `413` over the limit                                       | `upload.middleware.ts`                      |
+| Upload order          | Upload routes check login, permission and ownership before the body is read, and are mounted before the JSON-only middleware                                                                  | `upload.routes.ts`, `app.ts`                |
+| Private digital files | Stored as Cloudinary `raw` + `private`: no public URL exists. The storage id is never returned by the API                                                                                     | `storage.service.ts`, `toPublicProduct`     |
+| Download links        | Signed locally, expire after `DOWNLOAD_URL_TTL_SECONDS` (300 s), `Cache-Control: no-store`. Phase 3 only gives them to the owning seller; buyers get them after payment (Phase 4+)            | `getDigitalDownloadUrl`                     |
+| File names            | Paths, control characters and `<>:"/\|?*` removed before a name is stored or used in a download                                                                                               | `cleanFileName`                             |
+| File integrity        | SHA-256 of every digital file stored with it                                                                                                                                                  | `uploadDigitalFile`                         |
+| Ownership             | Every seller query filters by `ownerUserId`; another seller's store or product answers `404`, never `403`, so ids cannot be probed                                                            | `getOwnedStore`, product service            |
+| Seller standing       | Only `APPROVED` sellers can manage stores/products; suspending a seller or store hides everything in one transaction                                                                          | `getApprovedSeller`, `syncSellerVisibility` |
+| Server-side prices    | The cart stores no prices; every read re-prices from the database. Client-sent prices are ignored (tested). Sellers cannot buy from their own store                                           | `cart.service.ts`                           |
+| Stock races           | Conditional atomic updates; stock never goes negative or below reserved (tested with concurrent requests)                                                                                     | `changeStock`                               |
+| Moderation            | Admins can suspend stores/sellers and block products; a blocked product cannot be republished by the seller; all moderation is audited                                                        | `store.service.ts`, `moderateProduct`       |
+| Query injection       | `sanitizeFilter` on globally; text search uses `$text` (no user regex); operator-shaped query keys (`type[$ne]=`) are dropped by Zod (tested)                                                 | `db.ts`, `searchProducts`                   |
+| Secret redaction      | `apiSecret` / `api_secret` added to log redaction                                                                                                                                             | `config/logger.ts`                          |
+
 ## Planned controls
 
 | Phase | Control                                                                                                                                                 |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2 ✅  | Done, see above                                                                                                                                         |
-| 3     | Secure upload validation (type sniffing, size limits), private storage, signed expiring download URLs                                                   |
+| 3 ✅  | Done, see above                                                                                                                                         |
 | 5–7   | Server-side amount computation only; payment signature verification; raw-body HMAC webhook verification with constant-time comparison; idempotency keys |
 | 10    | Dependency auditing in CI, security review, load testing                                                                                                |
 

@@ -2,6 +2,51 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 3: Marketplace ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Stores**: approved sellers create up to 5 stores (unique slug, address, support email), edit, open/close, upload a logo. Public store page by slug. Admins list, suspend (with reason) and reinstate.
+- **Products**: one model for `PHYSICAL` (variants with SKU, options, price, stock, shipping), `DIGITAL` (private file, download limit, access days) and `SERVICE` (time zone, weekly hours, duration, buffer, capacity, booking window, notice, blocked dates). Lifecycle DRAFT → PUBLISHED → ARCHIVED with checks before publishing (e.g. a digital product needs its file). Admin block/unblock, audited.
+- **Inventory**: `available = onHand - reserved`; set/adjust stock with one atomic conditional update (never negative, never below reserved; tested with concurrent requests), audited. Unique SKUs per seller, enforced by a unique index.
+- **Availability**: pure slot generator in the seller's time zone, correct across daylight-saving changes; public `GET /products/:idOrSlug/slots`.
+- **Search**: public catalogue with weighted full-text search, filters (type, category, store, currency, price range, in stock) and sorting. Only published products of active stores and approved sellers (`storeVisible`, kept in sync in the same transaction as status changes).
+- **Uploads (Cloudinary)**: multipart routes mounted before the JSON-only middleware, auth and ownership checked first, real type detected from the bytes, size limits, private raw storage for digital files with SHA-256, signed links that expire after 5 minutes. Without Cloudinary settings (dev/test) uploads answer 503 and everything else works.
+- **Cart** (customers and sellers; sellers cannot buy their own products): priced on the server on every read, flags unavailable/out-of-stock/stale-slot lines and leaves them out of the subtotal, one currency, line and quantity limits, optimistic concurrency (no lost updates from two tabs).
+- **Seller management**: admin suspend/reactivate a seller, which hides or restores all of their products.
+- **MongoDB 8.2** in Compose (fixes the Phase 2 known issue on kernel ≥ 6.19).
+- **Docs**: API spec (stores, products, uploads, cart, permissions), database design (3 collections, stock invariant, indexes), security, architecture, deployment, README, `.env.example`. Frontend `types/api.ts` has the Store, Product, Cart and Slot types.
+
+### Files
+
+- Created: `src/models/{store,product,cart}.model.ts`, `src/services/{store,product,cart,storage}.service.ts`, `src/controllers/{store,product,cart}.controller.ts`, `src/routes/{store,product,cart,upload}.routes.ts`, `src/middlewares/upload.middleware.ts`, `src/utils/availability.ts`, `tests/helpers/{marketplace,storage}.ts`, `tests/unit/{availability,marketplace}.test.ts`, `tests/integration/{catalog,cart}.test.ts`.
+- Modified: `src/app.ts`, `src/config/{constants,env,logger}.ts`, `src/services/seller.service.ts`, `src/controllers/seller.controller.ts`, `src/routes/{seller,admin}.routes.ts`, `src/utils/{money,validation}.ts`, `tests/helpers/auth.ts`, `tests/unit/config.test.ts`, `package.json` (+ `cloudinary`, `multer`, `file-type`, `@types/multer`), `docker-compose.yml` (`mongo:8.2`, Cloudinary env), `.env.example`, docs, `frontend/types/api.ts`.
+
+### Tests executed (2026-12-07)
+
+| Check                                                         | Result                                                                                                                                                         |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build`       | ✅ clean / 0 errors / 0 problems / ✅                                                                                                                          |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`              | ✅ 204 / 204 (15 files): 114 unit, 90 integration                                                                                                              |
+| Integration suite against the Compose MongoDB 8.2 replica set | ✅ 90 / 90                                                                                                                                                     |
+| Smoke test: real `server.ts` + Compose MongoDB + Redis        | ✅ super admin → register → apply → approve → store → product → publish → search finds it → image upload answers 503 without Cloudinary → cart subtotal 150000 |
+| `frontend/types/api.ts`                                       | ✅ strict `tsc` and Prettier on the file (frontend `node_modules` not installed, full frontend checks not run)                                                 |
+
+New tests (73): 36 unit (slot generation across daylight saving, time zones, notice, booking window, blocked dates; permissions; lowest price; publish checks; status moves; product schema; cart pricing and issues; whole-quantity money multiply; slugs; real-type detection; file-name cleaning; Cloudinary 503 stub and signed download URL; config test extended for the Cloudinary rules) and 37 integration: stores (limits, slugs, ownership 404s, open/close, admin suspend hides products), products of all three types, publish rules, variants and **concurrent stock changes**, SKU uniqueness, search/filters/sort, operator injection ignored, slots, admin block, seller suspend/reactivate, uploads (logo replace, product image add/delete, fake `.png` executable, size, content type, digital file + private download link), cart (server pricing, client price ignored, merge, stock and line limits, duplicates, own-store purchase, admin denied, currency, price change and unpublished flags, **five concurrent adds never lose an update**).
+
+### Known issues
+
+- **No bookings or reservations yet**: slots always show full capacity and cart stock is a friendly check only. Stock is reserved and slots are booked at checkout (Phase 4).
+- **Shipping is a flat charge per product**; no zones or weight-based rates.
+- Cloudinary's free plan limits raw files to 10 MB (the default `UPLOAD_FILE_MAX_BYTES`).
+- A suspended seller keeps the `SELLER` role; they are blocked by the `APPROVED` check instead.
+- Uploads were tested with an in-memory fake storage; a real Cloudinary upload needs the `CLOUDINARY_*` variables set in `backend/.env`.
+- OpenAPI still deferred; no frontend pages yet (decision: backend only).
+
+### Next recommended milestone
+
+**Phase 4: Checkout and orders** (checkouts, orders split per seller, stock reservations with expiry, service bookings, digital entitlements, commission rules, outbox events).
+
 ## Phase 2: Authentication ✅ (2026-12-07)
 
 ### Completed tasks
@@ -40,11 +85,11 @@ New tests (63): 20 unit (permissions map, `canManageRole`, Argon2id, token gener
 
 ### Known issues
 
-- **Compose MongoDB does not start on this machine**: `mongo:8.0` refuses to run on Linux kernel ≥ 6.19 (SERVER-121912). Tests use `mongodb-memory-server` (mongod 8.2.6), which works. Suggested fix: bump the Compose image to `mongo:8.2` (not done, awaiting approval).
+- ~~Compose MongoDB does not start on kernel ≥ 6.19 (`mongo:8.0`, SERVER-121912)~~: fixed in Phase 3 by moving to `mongo:8.2`.
 - OpenAPI generation still deferred (decision: hand-written spec for now).
 - Auth rate limiter fails open when Redis is down (same as the global limiter).
 - No frontend auth pages yet (decision: backend only this phase). The frontend must use `credentials: "include"`, keep the access token in memory, send `X-PayFlow-CSRF: 1` on refresh/logout, and make refresh single-flight across tabs.
-- Seller `SUSPENDED` status exists in the schema but there is no endpoint for it yet (seller management, Phase 3).
+- ~~Seller `SUSPENDED` had no endpoint~~: added in Phase 3.
 
 ### Next recommended milestone
 
@@ -69,7 +114,7 @@ New tests (63): 20 unit (permissions map, `canManageRole`, Argon2id, token gener
   - Sentry v11 preload (`instrument.ts`) with data collection locked down; `ErrorReporter` port.
   - Graceful shutdown (drain → HTTP → Redis → Mongo, forced exit deadline) and LB-friendly server timeouts.
   - Integer money primitives (`applyBasisPoints` with explicit rounding, `allocateProportionally` conserving totals).
-- **Infrastructure**: Docker Compose with MongoDB 8 single-node replica set (auto-initiated by its healthcheck), Redis 7.4 (`noeviction`, AOF), and the API container; multi-stage non-root backend image.
+- **Infrastructure**: Docker Compose with MongoDB 8 (8.2 since Phase 3) single-node replica set (auto-initiated by its healthcheck), Redis 7.4 (`noeviction`, AOF), and the API container; multi-stage non-root backend image.
 - **Frontend**: Next.js 16 + Tailwind 4 design tokens, TanStack Query provider, typed API client for the envelope, landing page, live `/status` page (server-rendered, then polled client-side).
 - **CI**: GitHub Actions running format check, typecheck, lint, unit, integration (with Redis service), build and Docker build.
 - **Docs**: README, architecture, database design, API specification, security, deployment, this file.

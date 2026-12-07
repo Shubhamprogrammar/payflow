@@ -29,7 +29,7 @@ docker compose down -v                             # also delete volumes
 
 | Service   | Image              | Notes                                                                                                                                                 |
 | --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mongo`   | `mongo:8.0`        | `--replSet rs0`. The healthcheck runs `init-replica-set.js`, which initiates the set on first boot and only reports healthy once the node is PRIMARY. |
+| `mongo`   | `mongo:8.2`        | `--replSet rs0`. The healthcheck runs `init-replica-set.js`, which initiates the set on first boot and only reports healthy once the node is PRIMARY. |
 | `redis`   | `redis:7.4-alpine` | AOF persistence; `maxmemory-policy noeviction`, which BullMQ requires                                                                                 |
 | `backend` | built locally      | Starts only after `mongo` and `redis` are healthy; healthcheck hits `/health/ready`                                                                   |
 
@@ -58,12 +58,13 @@ Server timeouts: `keepAliveTimeout` 65s (longer than typical 60s LB idle timeout
 
 ## Production targets (Phase 10)
 
-| Component | Target                                                          | Notes                                                                                                   |
-| --------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Frontend  | Vercel                                                          | Set `NEXT_PUBLIC_API_URL`; optional `API_URL_INTERNAL`                                                  |
-| API       | Render or AWS (ECS/Fargate or App Runner) from the Docker image | Set `TRUST_PROXY=1` behind one LB; liveness → `/api/v1/health/live`, readiness → `/api/v1/health/ready` |
-| MongoDB   | MongoDB Atlas                                                   | Replica set; `MONGODB_AUTO_INDEX=false`; indexes built by a migration script                            |
-| Redis     | Managed Redis (Upstash / ElastiCache / Render Key Value)        | Must allow `noeviction` for BullMQ; use `rediss://`                                                     |
+| Component | Target                                                          | Notes                                                                                                           |
+| --------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Frontend  | Vercel                                                          | Set `NEXT_PUBLIC_API_URL`; optional `API_URL_INTERNAL`                                                          |
+| API       | Render or AWS (ECS/Fargate or App Runner) from the Docker image | Set `TRUST_PROXY=1` behind one LB; liveness → `/api/v1/health/live`, readiness → `/api/v1/health/ready`         |
+| MongoDB   | MongoDB Atlas                                                   | Replica set; `MONGODB_AUTO_INDEX=false`; indexes built by a migration script                                    |
+| Redis     | Managed Redis (Upstash / ElastiCache / Render Key Value)        | Must allow `noeviction` for BullMQ; use `rediss://`                                                             |
+| Files     | Cloudinary                                                      | Set `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` (required in production). Free plan: raw files ≤ 10 MB |
 
 ## CI
 

@@ -74,6 +74,27 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().default("PayFlow <no-reply@payflow.local>"),
+
+  // file storage (cloudinary). without these, upload endpoints answer 503 (dev/test only).
+  CLOUDINARY_CLOUD_NAME: z.string().optional(),
+  CLOUDINARY_API_KEY: z.string().optional(),
+  CLOUDINARY_API_SECRET: z.string().optional(),
+  CLOUDINARY_FOLDER: z
+    .string()
+    .regex(/^[a-z0-9_-]+$/i, "CLOUDINARY_FOLDER may only contain letters, digits, '-' and '_'")
+    .default("payflow"),
+  UPLOAD_IMAGE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5 * 1024 * 1024),
+  // cloudinary's free plan stops raw files at 10 MB
+  UPLOAD_FILE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(10 * 1024 * 1024),
+  DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
 });
 
 // reads env variables, checks them and returns one config object
@@ -100,6 +121,20 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
   const problems: string[] = [];
   if (isProduction && !env.SMTP_HOST) {
     problems.push("  - SMTP_HOST: is required in production (emails would never be sent)");
+  }
+  const cloudinaryKeys = [
+    env.CLOUDINARY_CLOUD_NAME,
+    env.CLOUDINARY_API_KEY,
+    env.CLOUDINARY_API_SECRET,
+  ];
+  const cloudinarySet = cloudinaryKeys.filter(Boolean).length;
+  if (cloudinarySet !== 0 && cloudinarySet !== 3) {
+    problems.push(
+      "  - CLOUDINARY_*: set all of CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET, or none",
+    );
+  }
+  if (isProduction && cloudinarySet === 0) {
+    problems.push("  - CLOUDINARY_CLOUD_NAME: is required in production (uploads would not work)");
   }
   if (env.REFRESH_COOKIE_SAME_SITE === "none" && !cookieSecure) {
     problems.push("  - REFRESH_COOKIE_SECURE: must be true when REFRESH_COOKIE_SAME_SITE=none");
@@ -157,6 +192,20 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
             pass: env.SMTP_PASS,
           }
         : undefined,
+    },
+    storage: {
+      cloudinary:
+        env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET
+          ? {
+              cloudName: env.CLOUDINARY_CLOUD_NAME,
+              apiKey: env.CLOUDINARY_API_KEY,
+              apiSecret: env.CLOUDINARY_API_SECRET,
+            }
+          : undefined,
+      folder: env.CLOUDINARY_FOLDER,
+      imageMaxBytes: env.UPLOAD_IMAGE_MAX_BYTES,
+      fileMaxBytes: env.UPLOAD_FILE_MAX_BYTES,
+      downloadUrlTtlSeconds: env.DOWNLOAD_URL_TTL_SECONDS,
     },
   };
 };

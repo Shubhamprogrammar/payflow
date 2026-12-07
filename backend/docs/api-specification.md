@@ -80,16 +80,20 @@ Query: `page` (≥1, default 1), `limit` (1–100, default 20). Schema: `paginat
 
 Routes check **permissions**; roles map to permissions in `src/config/constants.ts` (`ROLE_PERMISSIONS`).
 
-| Permission          | CUSTOMER | SELLER | ADMIN | SUPER_ADMIN |
-| ------------------- | :------: | :----: | :---: | :---------: |
-| `sellers:apply`     |    ✓     |        |       |      ✓      |
-| `users:read`        |          |        |   ✓   |      ✓      |
-| `users:suspend`     |          |        |   ✓   |      ✓      |
-| `users:change-role` |          |        |   ✓   |      ✓      |
-| `sellers:read`      |          |        |   ✓   |      ✓      |
-| `sellers:review`    |          |        |   ✓   |      ✓      |
-| `admins:manage`     |          |        |       |      ✓      |
-| `audit-logs:read`   |          |        |       |      ✓      |
+| Permission            | CUSTOMER | SELLER | ADMIN | SUPER_ADMIN |
+| --------------------- | :------: | :----: | :---: | :---------: |
+| `sellers:apply`       |    ✓     |        |       |      ✓      |
+| `users:read`          |          |        |   ✓   |      ✓      |
+| `users:suspend`       |          |        |   ✓   |      ✓      |
+| `users:change-role`   |          |        |   ✓   |      ✓      |
+| `sellers:read`        |          |        |   ✓   |      ✓      |
+| `sellers:review`      |          |        |   ✓   |      ✓      |
+| `stores:manage-own`   |          |   ✓    |       |      ✓      |
+| `products:manage-own` |          |   ✓    |       |      ✓      |
+| `catalog:moderate`    |          |        |   ✓   |      ✓      |
+| `cart:use`            |    ✓     |   ✓    |       |      ✓      |
+| `admins:manage`       |          |        |       |      ✓      |
+| `audit-logs:read`     |          |        |       |      ✓      |
 
 Extra rules in the services: only a `SUPER_ADMIN` may change, suspend or create `ADMIN`/`SUPER_ADMIN` accounts; nobody may change their own role or suspend themselves; the `SELLER` role is only granted by approving a seller application. The first super admin is created with `npm run create-super-admin` (no API can create one).
 
@@ -219,7 +223,10 @@ All require `Authorization: Bearer`.
 | `POST /sellers/:id/approve` | `sellers:review` | none                                                                                                                            | `200` Seller                         | `404`, `409` not pending / applicant no longer an active customer |
 | `POST /sellers/:id/reject`  | `sellers:review` | `{ reason (3–500) }`                                                                                                            | `200` Seller                         | `404`, `409` not pending                                          |
 
-Approval sets the seller to `APPROVED` and the user's role to `SELLER` in one transaction. A rejected applicant may apply again; the same profile goes back to `PENDING`.
+| `POST /sellers/:id/suspend` | `sellers:review` | `{ reason (3–500) }` | `200` Seller | `404`, `409` not approved |
+| `POST /sellers/:id/reactivate` | `sellers:review` | none | `200` Seller | `404`, `409` not suspended |
+
+Approval sets the seller to `APPROVED` and the user's role to `SELLER` in one transaction. A rejected applicant may apply again; the same profile goes back to `PENDING`. Suspending a seller hides all their stores and products from the public catalogue and locks them out of store/product management (their user role stays `SELLER`); reactivating restores visibility.
 
 ## `/admin` endpoints
 
@@ -229,6 +236,114 @@ Approval sets the seller to `APPROVED` and the user's role to `SELLER` in one tr
 
 Audit actions recorded in Phase 2: `auth.register`, `auth.login`, `auth.login_failed`, `auth.refresh_token_reused`, `auth.logout_all`, `auth.email_verified`, `auth.password_reset`, `auth.password_changed`, `user.role_changed`, `user.suspended`, `user.reactivated`, `user.super_admin_bootstrap`, `seller.applied`, `seller.approved`, `seller.rejected`.
 
+## Marketplace (Phase 3)
+
+Visibility rule used everywhere in the public catalogue: a product is listed only if `status = PUBLISHED`, its store is `ACTIVE` and its seller is `APPROVED`. Anything else answers `404` publicly. A seller touching another seller's store or product also gets `404` (ids are not confirmed to exist).
+
+### `/stores`
+
+Store (owner/admin view): `{ id, name, slug, description, logoUrl, supportEmail, city, country, createdAt, sellerId, status (ACTIVE | INACTIVE | SUSPENDED), suspendedReason, address { line1, line2, city, state, postalCode, country }, updatedAt }`. The public view omits `sellerId`, `status`, `suspendedReason`, `address`, `updatedAt`.
+
+| Method & path                | Who                                  | Input                                                                                                                                                            | Success              | Errors                                                                                    |
+| ---------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------- |
+| `GET /stores/:slug`          | public                               |                                                                                                                                                                  | `200` public Store   | `404` closed/suspended/unknown                                                            |
+| `GET /stores/mine`           | `stores:manage-own`                  |                                                                                                                                                                  | `200` Store[]        |                                                                                           |
+| `POST /stores`               | `stores:manage-own`, approved seller | `{ name (2–80), slug? (3–60, lowercase-dashed, not reserved), description?, supportEmail, address { line1, line2?, city, state, postalCode, country (ISO-2) } }` | `201` Store          | `403` seller not approved, `409` slug taken / 5-store limit                               |
+| `PATCH /stores/:id`          | owner                                | any of `name`, `description`, `supportEmail`, `address` (slug cannot change)                                                                                     | `200` Store          | `404`                                                                                     |
+| `POST /stores/:id/open`      | owner                                |                                                                                                                                                                  | `200` Store          | `403` suspended by admin, `409` already open                                              |
+| `POST /stores/:id/close`     | owner                                |                                                                                                                                                                  | `200` Store          | `403` suspended by admin, `409` already closed                                            |
+| `POST /stores/:id/logo`      | owner                                | **multipart/form-data**, field `file` (JPEG/PNG/WebP, ≤ `UPLOAD_IMAGE_MAX_BYTES`)                                                                                | `200` Store          | `400` wrong real type, `413` too large, `415` not multipart, `503` storage not configured |
+| `GET /stores`                | `catalog:moderate`                   | query: `page`, `limit`, `status?`                                                                                                                                | `200` Store[] + meta |                                                                                           |
+| `POST /stores/:id/suspend`   | `catalog:moderate`                   | `{ reason }`                                                                                                                                                     | `200` Store          | `404`, `409` already suspended                                                            |
+| `POST /stores/:id/reinstate` | `catalog:moderate`                   |                                                                                                                                                                  | `200` Store (ACTIVE) | `404`, `409` not suspended                                                                |
+
+### `/products`
+
+Three types share one shape: common fields `{ id, storeId, type (PHYSICAL | DIGITAL | SERVICE), title, slug, description, category, tags, images [{ id, url, width, height }], currency, pricePaise (lowest price), createdAt }` plus one of:
+
+- `physical`: `{ variants [{ sku, title, options [{ name, value }], pricePaise, compareAtPricePaise, available }], shipping { processingDays, chargePaise } }`
+- `digital`: `{ pricePaise, compareAtPricePaise, fileName, fileType, fileBytes, downloadLimit, accessDays }`
+- `service`: `{ pricePaise, compareAtPricePaise, location (ONLINE | IN_PERSON), timezone, weekly [{ day 0–6 (0 = Sunday), start "HH:MM", end "HH:MM" }], durationMinutes, bufferMinutes, capacity, bookingWindowDays, minNoticeMinutes, blockedDates ["YYYY-MM-DD"] }`
+
+The owner view (`OwnerProduct`) adds `status`, `blockedReason`, `publishedAt`, `storeVisible`, `updatedAt`, variant `onHand` / `reserved` / `weightGrams`, full shipping, and `digital.file { fileName, mimeType, bytes, sha256, uploadedAt }`. The storage id of a digital file is never returned.
+
+Categories: `electronics, fashion, home, books, beauty, sports, toys, grocery, health, art, music, software, courses, templates, consulting, fitness, repairs, other`.
+
+**Public**
+
+| Method & path                   | Input                                                                                                                                                                                                                                                                                              | Success                                                                                | Errors                            |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------- |
+| `GET /products`                 | query: `q?` (full-text: title ×10, tags ×5, description), `type?`, `category?`, `storeId?`, `currency?`, `minPrice?`, `maxPrice?` (paise), `inStock?` (`true`), `sort?` (`relevance` (needs q) \| `newest` \| `price_asc` \| `price_desc`; default relevance with q, else newest), `page`, `limit` | `200` Product[] + meta                                                                 | `400` bad filters                 |
+| `GET /products/:idOrSlug`       |                                                                                                                                                                                                                                                                                                    | `200` Product                                                                          | `404` not listed                  |
+| `GET /products/:idOrSlug/slots` | query: `from?`, `to?` (ISO, default now → +7 days, max 31 days)                                                                                                                                                                                                                                    | `200 { timezone, durationMinutes, slots [{ start, end, capacity, remaining }] }` (UTC) | `400` range, not a service, `404` |
+
+`remaining` equals `capacity` until bookings exist (Phase 4). Slots respect the seller's time zone and daylight saving, blocked dates, minimum notice and the booking window.
+
+**Seller** (`products:manage-own`, approved seller, own products only)
+
+| Method & path                                          | Input                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Success                                                        | Errors                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /products/mine`                                   | query: `page`, `limit`, `storeId?`, `status?`, `type?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `200` OwnerProduct[] + meta                                    |                                                                                                            |
+| `GET /products/mine/:id`                               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `200` OwnerProduct                                             | `404`                                                                                                      |
+| `POST /products`                                       | common: `{ storeId, type, title (3–150), description?, category, tags? (≤10), currency? (INR) }` + PHYSICAL `{ variants [{ sku, title, options?, pricePaise ≥1, compareAtPricePaise?, weightGrams?, stock }] (1–50, unique SKUs), shipping? }` / DIGITAL `{ pricePaise, compareAtPricePaise?, downloadLimit?, accessDays? }` / SERVICE `{ pricePaise, compareAtPricePaise?, location, availability { timezone (IANA), weekly (1–50, no overlaps), durationMinutes 5–480, bufferMinutes?, capacity?, bookingWindowDays?, minNoticeMinutes?, blockedDates? } }` | `201` OwnerProduct (DRAFT)                                     | `400` validation, `403` store suspended, `404` store not yours, `409` SKU used in another of your products |
+| `PATCH /products/:id`                                  | any of `title`, `description`, `category`, `tags`, and for the matching type `shipping`, `digital {…}`, `service {…, availability}`                                                                                                                                                                                                                                                                                                                                                                                                                           | `200` OwnerProduct                                             | `400` block for the wrong type                                                                             |
+| `POST /products/:id/publish`                           |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `200`                                                          | `409` not DRAFT, or not ready (`details` lists what is missing)                                            |
+| `POST /products/:id/unpublish` / `archive` / `restore` |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `200`                                                          | `409` invalid move (e.g. product BLOCKED)                                                                  |
+| `POST /products/:id/variants`                          | variant (as above)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `201` OwnerProduct                                             | `409` SKU exists / 50-variant limit                                                                        |
+| `PATCH /products/:id/variants/:sku`                    | any of `title`, `options`, `pricePaise`, `compareAtPricePaise`, `weightGrams`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `200`                                                          | `404`                                                                                                      |
+| `DELETE /products/:id/variants/:sku`                   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `200`                                                          | `409` reserved stock or last variant                                                                       |
+| `PATCH /products/:id/variants/:sku/stock`              | `{ mode: "set", quantity ≥0 }` or `{ mode: "adjust", quantity ≠0 }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `200`                                                          | `409` would go below zero / below reserved                                                                 |
+| `POST /products/:id/images`                            | **multipart**, field `file` (JPEG/PNG/WebP), max 8 images                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `201`                                                          | `400`, `409` limit, `413`, `415`, `503`                                                                    |
+| `DELETE /products/:id/images?imageId=`                 | `imageId` = `images[].id` from the product                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `200`                                                          | `404`                                                                                                      |
+| `PUT /products/:id/file`                               | **multipart**, field `file`: PDF, ZIP, EPUB, MP3, MP4, JPEG, PNG (detected from bytes), ≤ `UPLOAD_FILE_MAX_BYTES`. Replaces the previous file                                                                                                                                                                                                                                                                                                                                                                                                                 | `200`                                                          | `400` not digital / wrong real type, `413`, `415`, `503`                                                   |
+| `GET /products/:id/file/download-url`                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `200 { url, fileName, expiresAt }` (`Cache-Control: no-store`) | `404` no file / not yours                                                                                  |
+
+**Admin** (`catalog:moderate`): `POST /products/:id/block` `{ reason }` (any non-blocked status → BLOCKED, hidden everywhere, the seller cannot publish/restore/archive it) and `POST /products/:id/unblock` (→ DRAFT).
+
+### `/cart` (`cart:use`: customers and sellers)
+
+Every cart endpoint returns the whole cart, priced on the server from current product data:
+
+```json
+{
+  "currency": "INR",
+  "items": [
+    {
+      "id": "...",
+      "productId": "...",
+      "type": "PHYSICAL",
+      "title": "Handmade Cotton Shirt",
+      "storeId": "...",
+      "imageUrl": null,
+      "sku": "SHIRT-M",
+      "variantTitle": "Medium",
+      "slotStart": null,
+      "slotEnd": null,
+      "quantity": 2,
+      "maxQuantity": 5,
+      "unitPricePaise": 109900,
+      "lineTotalPaise": 219800,
+      "issue": null
+    }
+  ],
+  "itemCount": 2,
+  "subtotalPaise": 219800,
+  "hasIssues": false
+}
+```
+
+`issue` is `null`, `UNAVAILABLE` (unpublished, hidden, deleted variant, other currency), `INSUFFICIENT_STOCK` or `SLOT_UNAVAILABLE`. Lines with an issue are shown but excluded from `subtotalPaise`/`itemCount`. Taxes, shipping and commissions are calculated at checkout (Phase 4).
+
+| Method & path                | Input                                                                                                                                                     | Errors                                                                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /cart`                  |                                                                                                                                                           |                                                                                                                                                                 |
+| `POST /cart/items`           | `{ productId, sku? (physical, required), slotStart? (service, ISO, must be a bookable slot), quantity? (1–10, default 1) }`. Any client price is ignored. | `400` missing sku/slot, `403` own product, `404` not listed, `409` other currency, duplicate download/booking, slot not bookable, not enough stock, line limits |
+| `PATCH /cart/items/:itemId`  | `{ quantity (1–10) }` (digital/service: only 1)                                                                                                           | `400`, `404`, `409` stock                                                                                                                                       |
+| `DELETE /cart/items/:itemId` |                                                                                                                                                           | `404`                                                                                                                                                           |
+| `DELETE /cart`               |                                                                                                                                                           |                                                                                                                                                                 |
+
+Limits: one currency per cart, 50 lines, 10 units per line. The same physical variant is merged into one line. Concurrent edits of one cart never overwrite each other: the loser gets `409` "try again".
+
 ## Planned endpoint groups
 
-`/stores`, `/products`, `/cart`, `/checkout`, `/orders`, `/payments`, `/payment-providers`, `/payment-routing`, `/refunds`, `/webhooks`, `/ledger`, `/commissions`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.
+`/checkout`, `/orders`, `/payments`, `/payment-providers`, `/payment-routing`, `/refunds`, `/webhooks`, `/ledger`, `/commissions`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.

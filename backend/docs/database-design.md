@@ -4,7 +4,7 @@
 
 ## Engine and topology
 
-- **MongoDB 8.0** running as a **replica set**. Multi-document transactions require a replica set (or sharded cluster).
+- **MongoDB 8.2** running as a **replica set** (the Compose image was bumped from 8.0 in Phase 3: `mongo:8.0` refuses to start on Linux kernel ≥ 6.19, see SERVER-121912). Multi-document transactions require a replica set (or sharded cluster).
 - Local: single-node replica set `rs0` in Docker Compose (`docker/mongo/init-replica-set.js` initiates it idempotently from the healthcheck).
 - Production: MongoDB Atlas (replica set by default).
 - `connectDB` runs `hello` at startup and **refuses to start** against a standalone server (`checkReplicaSet`).
@@ -135,12 +135,36 @@ Approval is one transaction: `Seller {status: PENDING → APPROVED}` and `User {
 
 When an audited change runs in a transaction, the audit row is written in the same transaction, so a rolled-back change never leaves an audit entry.
 
+## Phase 3 collections
+
+### `stores` (`models/store.model.ts`)
+
+`sellerId`, `ownerUserId`, `name`, `slug` (**unique**, lowercase, never changes), `description`, `logo { publicId, url, width, height }`, `supportEmail`, `address { line1, line2, city, state, postalCode, country }`, `status` (`ACTIVE`/`INACTIVE`/`SUSPENDED`), `suspendedReason`. Indexes `{ sellerId: 1, createdAt: -1 }`, `{ status: 1, createdAt: -1 }`. At most 5 stores per seller (checked in the service).
+
+### `products` (`models/product.model.ts`)
+
+One collection for all three types. Common fields: `storeId`, `sellerId`, `ownerUserId`, `type` (**immutable**: `PHYSICAL`/`DIGITAL`/`SERVICE`), `title`, `slug` (unique per store), `description`, `category`, `tags`, `images [{ publicId, url, width, height }]` (≤ 8), `currency`, `pricePaise` (the lowest price, kept for sorting and price filters), `status` (`DRAFT`/`PUBLISHED`/`ARCHIVED`/`BLOCKED`), `blockedReason`, `publishedAt`, `storeVisible`. Exactly one type block is set:
+
+- `physical.variants[]`: `sku` (uppercase), `title`, `options [{ name, value }]`, `pricePaise`, `compareAtPricePaise`, `onHand`, `reserved`, `available`, `weightGrams`; plus `physical.shipping` (dimensions, `processingDays`, flat `chargePaise`).
+- `digital`: `pricePaise`, `compareAtPricePaise`, `file { publicId, fileName, mimeType, bytes, sha256, uploadedAt }`, `downloadLimit`, `accessDays`.
+- `service`: `pricePaise`, `compareAtPricePaise`, `location`, `timezone` (IANA), `weekly [{ day, start, end }]`, `durationMinutes`, `bufferMinutes`, `capacity`, `bookingWindowDays`, `minNoticeMinutes`, `blockedDates`.
+
+**Stock invariant:** `available = onHand - reserved`, all ≥ 0. Every stock change is one conditional update (`$inc` on all three fields with an `$elemMatch` guard and the positional `$`), so two concurrent changes can never take stock below zero or below what is reserved. `reserved` is only changed by checkout (Phase 4).
+
+**`storeVisible`** is a copy of "store is `ACTIVE` and seller is `APPROVED`". It lets the public catalogue filter with one indexed field instead of joining stores and sellers. It is rewritten for all products of a store/seller **in the same transaction** that changes the store's or seller's status.
+
+Indexes: weighted text index `product_text` (title 10, tags 5, description 1); `{ status, storeVisible, category, pricePaise }` and `{ status, storeVisible, createdAt: -1 }` for the catalogue; `{ storeId, status }`; `{ sellerId, createdAt: -1 }`; **unique** `{ sellerId, physical.variants.sku }` (partial: only physical products), so a seller cannot reuse a SKU even under concurrent requests.
+
+### `carts` (`models/cart.model.ts`)
+
+`userId` (**unique**, one cart per user), `currency` (null when empty), `items [{ productId, type, sku, slotStart, quantity, addedAt }]`. No prices are stored: the cart is priced from current product data on every read. `optimisticConcurrency: true`, so two concurrent edits of the same cart cannot overwrite each other (the second one gets `409`).
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                   |
 | ----- | --------------------------------------------------------------------------------------------- |
 | 2 ✅  | `users`, `sessions`, `authTokens`, `sellers`, `auditLogs`                                     |
-| 3     | `stores`, `products`, `carts`, `entitlements` (schema), `bookings` (slots)                    |
+| 3 ✅  | `stores`, `products`, `carts` (entitlements and bookings moved to Phase 4 with orders)        |
 | 4     | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `commissionRules`, `outboxEvents` |
 | 5–6   | `payments`, `paymentAttempts`, `idempotencyRecords`, `paymentProviderConfigs`                 |
 | 7     | `webhookEvents`, `refunds`, `notifications`                                                   |

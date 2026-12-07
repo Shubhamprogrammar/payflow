@@ -7,6 +7,14 @@ const base = {
   JWT_ACCESS_SECRET: "a-test-secret-that-is-at-least-32-chars",
 };
 
+// what production needs on top of base
+const prodExtras = {
+  SMTP_HOST: "smtp.example.com",
+  CLOUDINARY_CLOUD_NAME: "demo",
+  CLOUDINARY_API_KEY: "123",
+  CLOUDINARY_API_SECRET: "abc",
+};
+
 describe("loadConfig", () => {
   it("applies safe defaults", () => {
     const config = loadConfig(base);
@@ -19,7 +27,7 @@ describe("loadConfig", () => {
   });
 
   it("disables autoIndex and uses info logging in production", () => {
-    const config = loadConfig({ ...base, NODE_ENV: "production", SMTP_HOST: "smtp.example.com" });
+    const config = loadConfig({ ...base, NODE_ENV: "production", ...prodExtras });
     expect(config.isProduction).toBe(true);
     expect(config.mongo.autoIndex).toBe(false);
     expect(config.log.level).toBe("info");
@@ -53,7 +61,7 @@ describe("loadConfig", () => {
     const prod = loadConfig({
       ...base,
       NODE_ENV: "production",
-      SMTP_HOST: "smtp.example.com",
+      ...prodExtras,
       SMTP_PORT: "465",
       FRONTEND_URL: "https://payflow.example.com/",
     });
@@ -65,6 +73,11 @@ describe("loadConfig", () => {
   it("rejects weak or inconsistent auth settings", () => {
     expect(() => loadConfig({ ...base, JWT_ACCESS_SECRET: "short" })).toThrow(/JWT_ACCESS_SECRET/);
     expect(() => loadConfig({ ...base, NODE_ENV: "production" })).toThrow(/SMTP_HOST/);
+    expect(() =>
+      loadConfig({ ...base, NODE_ENV: "production", SMTP_HOST: "smtp.example.com" }),
+    ).toThrow(/CLOUDINARY_CLOUD_NAME/);
+    // half-configured cloudinary is a mistake, not "off"
+    expect(() => loadConfig({ ...base, CLOUDINARY_CLOUD_NAME: "demo" })).toThrow(/CLOUDINARY_/);
     expect(() => loadConfig({ ...base, REFRESH_COOKIE_SAME_SITE: "none" })).toThrow(
       /REFRESH_COOKIE_SECURE/,
     );

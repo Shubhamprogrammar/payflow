@@ -8,6 +8,7 @@ import { connectDB, disconnectDB } from "../../src/config/db.js";
 import { User } from "../../src/models/user.model.js";
 import { hashPassword } from "../../src/services/auth.service.js";
 import type { EmailMessage } from "../../src/services/email.service.js";
+import { createFakeStorage } from "./storage.js";
 import { buildTestApp, silentLogger, testConfig } from "./test-app.js";
 
 export const PASSWORD = "correct-horse-battery";
@@ -25,17 +26,19 @@ export const dropTestDb = async () => {
   await disconnectDB();
 };
 
-// app with a fake mailbox: every "sent" email lands in `emails`
+// app with a fake mailbox (every "sent" email lands in `emails`) and fake file storage
 export const buildAuthTestApp = (env: Record<string, string> = {}) => {
   const emails: EmailMessage[] = [];
+  const fakeStorage = createFakeStorage();
   const app = buildTestApp({
+    storage: fakeStorage.storage,
     config: testConfig({ AUTH_RATE_LIMIT_MAX: "10000", RATE_LIMIT_MAX: "10000", ...env }),
     sendEmail: (message) => {
       emails.push(message);
       return Promise.resolve();
     },
   });
-  return { app, emails };
+  return { app, emails, files: fakeStorage };
 };
 
 // pulls the token out of the last email sent to this address

@@ -37,6 +37,14 @@ export const subtractMoney = (a: Money, b: Money) => {
   return createMoney(a.amountPaise - b.amountPaise, a.currency);
 };
 
+// price x quantity. quantity must be a whole number (you cannot buy 1.5 items)
+export const multiplyMoney = (money: Money, quantity: number) => {
+  if (!Number.isSafeInteger(quantity) || quantity < 0) {
+    throw new RangeError(`Quantity must be a non-negative integer, got ${quantity}`);
+  }
+  return createMoney(Number(BigInt(money.amountPaise) * BigInt(quantity)), money.currency);
+};
+
 export const sumMoney = (items: Money[], currency: CurrencyCode) => {
   let total = createMoney(0, currency);
   for (const item of items) total = addMoney(total, item);

@@ -1,13 +1,17 @@
 import { Router } from "express";
-import type { AppConfig } from "../config/env.js";
 import * as controller from "../controllers/admin.controller.js";
+import { createProductController } from "../controllers/product.controller.js";
 import { requireAuth, requirePermission } from "../middlewares/auth.middleware.js";
+import type { MarketplaceDeps } from "../services/store.service.js";
 
-export const adminRoutes = (config: AppConfig) => {
+export const adminRoutes = (deps: MarketplaceDeps) => {
   const router = Router();
-  router.use(requireAuth(config));
+  const products = createProductController(deps);
+  router.use(requireAuth(deps.config));
 
   router.get("/audit-logs", requirePermission("audit-logs:read"), controller.auditLogs);
+  // every product in any status (the public catalogue only shows published ones)
+  router.get("/products", requirePermission("catalog:moderate"), products.adminList);
 
   return router;
 };
