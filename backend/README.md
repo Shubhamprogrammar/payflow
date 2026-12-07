@@ -75,19 +75,23 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `CLOUDINARY_FOLDER`                                  | no       | `payflow`                          | Prefix for every stored file                  |
 | `UPLOAD_IMAGE_MAX_BYTES` / `UPLOAD_FILE_MAX_BYTES`   | no       | `5242880` / `10485760`             | Images / digital product files                |
 | `DOWNLOAD_URL_TTL_SECONDS`                           | no       | `300`                              | 30–3600, signed download link lifetime        |
+| `CHECKOUT_TTL_MINUTES`                               | no       | `15`                               | 5–60, how long stock and slots stay held      |
+| `DEFAULT_COMMISSION_BPS`                             | no       | `1000`                             | 0–5000, commission when no admin rule matches |
+| `RUN_WORKERS`                                        | no       | `true`                             | Run BullMQ job workers inside the API process |
 
 ## Layout
 
 ```text
 src/
   config/        env, constants, logger, MongoDB (db.ts), Redis (redis.ts)
-  models/        Mongoose models: user, session, auth-token, seller, audit-log, store, product, cart
+  models/        Mongoose models: users, sellers, catalogue, cart, checkout, orders, holds, coupons, commissions
   services/      business logic
   controllers/   request handlers
   routes/        Express routers
   middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), uploads, errors
+  jobs/          BullMQ queues and workers (checkout expiry)
   scripts/       one-off CLI scripts (create-super-admin)
-  utils/         errors, responses, money, validation schemas, slot generation
+  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing
   types/         API types, Express augmentation
   app.ts         createApp(options): builds the Express app, no I/O
   server.ts      connects MongoDB/Redis, starts the server, graceful shutdown

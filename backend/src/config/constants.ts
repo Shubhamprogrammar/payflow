@@ -27,6 +27,13 @@ export const PERMISSIONS = [
   "products:manage-own",
   "catalog:moderate",
   "cart:use",
+  // phase 4: checkout and orders
+  "checkout:use",
+  "orders:read-own",
+  "orders:sell",
+  "orders:read-all",
+  "coupons:manage-own",
+  "commissions:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -37,12 +44,22 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "sellers:read",
   "sellers:review",
   "catalog:moderate",
+  "orders:read-all",
+  "commissions:manage",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  CUSTOMER: ["sellers:apply", "cart:use"],
+  CUSTOMER: ["sellers:apply", "cart:use", "checkout:use", "orders:read-own"],
   // sellers can shop too (but not from their own stores, see cart.service)
-  SELLER: ["stores:manage-own", "products:manage-own", "cart:use"],
+  SELLER: [
+    "stores:manage-own",
+    "products:manage-own",
+    "cart:use",
+    "checkout:use",
+    "orders:read-own",
+    "orders:sell",
+    "coupons:manage-own",
+  ],
   ADMIN: ADMIN_PERMISSIONS,
   // super admin can do everything
   SUPER_ADMIN: [...PERMISSIONS],
@@ -107,6 +124,34 @@ export const MARKETPLACE_LIMITS = {
   CART_QUANTITY_PER_LINE: 10,
   // biggest range for GET /products/:id/slots
   SLOT_QUERY_DAYS: 31,
+};
+
+// gst is part of the listed price (prices are tax-inclusive, like an indian mrp).
+// sellers pick the rate for their product; 4000 bps = 40% is the highest slab.
+export const MAX_TAX_RATE_BPS = 4_000;
+
+// ---------- checkout and orders (phase 4) ----------
+
+export const CHECKOUT_STATUSES = ["PENDING_PAYMENT", "PAID", "EXPIRED", "CANCELLED"] as const;
+export type CheckoutStatus = (typeof CHECKOUT_STATUSES)[number];
+
+// fulfilment statuses (shipped, delivered...) arrive after payments (phase 5+)
+export const ORDER_STATUSES = ["PENDING_PAYMENT", "PAID", "EXPIRED", "CANCELLED"] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const HOLD_STATUSES = ["HELD", "CONFIRMED", "RELEASED"] as const;
+export type HoldStatus = (typeof HOLD_STATUSES)[number];
+
+export const COUPON_KINDS = ["PERCENT", "FLAT"] as const;
+export type CouponKind = (typeof COUPON_KINDS)[number];
+
+export const COMMISSION_SCOPES = ["GLOBAL", "CATEGORY", "SELLER"] as const;
+export type CommissionScope = (typeof COMMISSION_SCOPES)[number];
+
+export const CHECKOUT_LIMITS = {
+  COUPONS_PER_CHECKOUT: 5,
+  // highest commission an admin can set (50%)
+  MAX_COMMISSION_BPS: 5_000,
 };
 
 // we check the real type from the file bytes, never the name or the browser's claim

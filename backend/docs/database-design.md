@@ -159,14 +159,48 @@ Indexes: weighted text index `product_text` (title 10, tags 5, description 1); `
 
 `userId` (**unique**, one cart per user), `currency` (null when empty), `items [{ productId, type, sku, slotStart, quantity, addedAt }]`. No prices are stored: the cart is priced from current product data on every read. `optimisticConcurrency: true`, so two concurrent edits of the same cart cannot overwrite each other (the second one gets `409`).
 
+## Phase 4 collections
+
+`products` gained `taxRateBps` (GST included in the price, 0–4000, default 0).
+
+### `checkouts` (`models/checkout.model.ts`)
+
+`userId`, `status` (`PENDING_PAYMENT`/`PAID`/`EXPIRED`/`CANCELLED`), `currency`, `couponCodes`, `shippingAddress` (snapshot), `totals` (**immutable**: items subtotal, discount, shipping, total, tax, commission, seller net), `orderIds`, `expiresAt`, `closedAt`. Indexes: **unique partial** `{ userId }` where `status = PENDING_PAYMENT` (one open checkout per user, enforced by the database), `{ userId, createdAt: -1 }`, `{ status, expiresAt }` (expiry sweep).
+
+### `orders` (`models/order.model.ts`)
+
+One per store per checkout. `orderNumber` (**unique**), `checkoutId`, `customerId`, `sellerId`, `storeId`, `storeName`, `currency`, `status`, `items[]` (product, type, title, sku/variant or slot, quantity, unit price, gross, discount, net, `taxRateBps`, taxable, tax, `commissionBps`, commission, shipping), `coupon { code, discountPaise }`, `shippingAddress`, `totals`, `closedAt`. Everything except `status`/`closedAt` is `immutable: true`: Mongoose drops changes to the snapshot (tested). Indexes: `{ customerId, createdAt: -1 }`, `{ sellerId, createdAt: -1 }`, `{ storeId, status, createdAt: -1 }`, `{ checkoutId }`, `{ status, createdAt: -1 }`.
+
+### `inventoryReservations` (`models/inventory-reservation.model.ts`)
+
+`checkoutId`, `orderId`, `productId`, `sku`, `quantity`, `status` (`HELD`/`CONFIRMED`/`RELEASED`), `expiresAt`, `releasedAt`, `releaseReason`. **Unique** `{ checkoutId, productId, sku }`. While `HELD`, the units are counted in the variant's `reserved`. Holding is one conditional update on the product (`$elemMatch { sku, available ≥ qty }` → `$inc reserved +q, available −q`). Releasing first flips the reservation `HELD → RELEASED` with a conditional update, and only if that matched gives the units back, so a release can never run twice.
+
+### `bookings` and `bookingSlots` (`models/booking.model.ts`, `models/booking-slot.model.ts`)
+
+`bookings`: `checkoutId`, `orderId`, `customerId`, `sellerId`, `storeId`, `productId`, `slotStart`, `slotEnd`, `status` (`HELD`/`CONFIRMED`/`RELEASED`), `expiresAt`, release fields. **Unique** `{ checkoutId, productId, slotStart }`.
+
+`bookingSlots`: one counter per `{ productId, slotStart }` (**unique**) with `booked`. Taking a place: upsert the counter with `$setOnInsert { booked: 0 }`, then `$inc booked +1` only where `booked < capacity`. Releasing decrements only where `booked ≥ 1`. The public slots endpoint shows `capacity − booked`.
+
+### `coupons` (`models/coupon.model.ts`)
+
+`storeId`, `sellerId`, `ownerUserId`, `code` (**unique**, uppercase), `kind` (`PERCENT`/`FLAT`), `percentBps`, `maxDiscountPaise`, `amountPaise`, `currency`, `minOrderPaise`, `startsAt`, `expiresAt`, `usageLimit`, `used`, `active`. `used` is changed only by conditional `$inc` (`$expr: usageLimit = null or used < usageLimit`), so it can never pass the limit even under concurrent checkouts.
+
+### `commissionRules` (`models/commission-rule.model.ts`)
+
+`scope` (`GLOBAL`/`CATEGORY`/`SELLER`, immutable), `category`, `sellerId`, `rateBps` (0–5000), `active`, `note`, `createdBy`. **Unique partial** `{ scope, category, sellerId }` where `active = true`: one active rule per target.
+
+### `outboxEvents` (`models/outbox-event.model.ts`)
+
+`type` (`checkout.created`, `checkout.expired`, `checkout.cancelled`), `aggregateType`, `aggregateId`, `payload`, `status` (`PENDING`/`PUBLISHED`), `attempts`, `publishedAt`. Written in the same transaction as the change. No publisher yet: it arrives with the first consumer (notifications/ledger), and will deliver the waiting events then.
+
 ## Planned collections (by phase)
 
-| Phase | Collections                                                                                   |
-| ----- | --------------------------------------------------------------------------------------------- |
-| 2 ✅  | `users`, `sessions`, `authTokens`, `sellers`, `auditLogs`                                     |
-| 3 ✅  | `stores`, `products`, `carts` (entitlements and bookings moved to Phase 4 with orders)        |
-| 4     | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `commissionRules`, `outboxEvents` |
-| 5–6   | `payments`, `paymentAttempts`, `idempotencyRecords`, `paymentProviderConfigs`                 |
-| 7     | `webhookEvents`, `refunds`, `notifications`                                                   |
-| 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                         |
-| 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                       |
+| Phase | Collections                                                                                                              |
+| ----- | ------------------------------------------------------------------------------------------------------------------------ |
+| 2 ✅  | `users`, `sessions`, `authTokens`, `sellers`, `auditLogs`                                                                |
+| 3 ✅  | `stores`, `products`, `carts` (entitlements and bookings moved to Phase 4 with orders)                                   |
+| 4 ✅  | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `bookingSlots`, `coupons`, `commissionRules`, `outboxEvents` |
+| 5–6   | `payments`, `paymentAttempts`, `idempotencyRecords`, `paymentProviderConfigs`                                            |
+| 7     | `webhookEvents`, `refunds`, `notifications`                                                                              |
+| 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
+| 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |

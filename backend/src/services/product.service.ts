@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   ALLOWED_DIGITAL_FILE_TYPES,
   MARKETPLACE_LIMITS,
+  MAX_TAX_RATE_BPS,
   PRODUCT_CATEGORIES,
   PRODUCT_STATUSES,
   PRODUCT_TYPES,
@@ -40,6 +41,7 @@ import {
   paginationQuerySchema,
   slugify,
 } from "../utils/validation.js";
+import { BookingSlot } from "../models/booking-slot.model.js";
 import { recordAudit } from "./audit.service.js";
 import type { AuthUser, RequestMeta } from "./auth.service.js";
 import { getApprovedSeller } from "./seller.service.js";
@@ -117,6 +119,8 @@ export const availabilitySchema = z
   })
   .refine((a) => !hasOverlappingWindows(a.weekly), "Weekly windows on the same day overlap");
 
+const taxRateSchema = z.number().int().min(0).max(MAX_TAX_RATE_BPS);
+
 const tagsSchema = z
   .array(z.string().trim().toLowerCase().min(1).max(30))
   .max(10)
@@ -129,6 +133,8 @@ const baseProductSchema = z.object({
   category: z.enum(PRODUCT_CATEGORIES),
   tags: tagsSchema.default([]),
   currency: currencySchema.default("INR"),
+  // gst already included in the price (1800 = 18%)
+  taxRateBps: taxRateSchema.default(0),
 });
 
 const digitalSettingsSchema = z.object({
@@ -167,6 +173,7 @@ export const updateProductSchema = z
     description: z.string().trim().max(10_000),
     category: z.enum(PRODUCT_CATEGORIES),
     tags: tagsSchema,
+    taxRateBps: taxRateSchema,
     // only for the matching product type
     shipping: shippingSchema,
     digital: digitalSettingsSchema.partial(),
@@ -346,6 +353,7 @@ export const createProduct = async (user: AuthUser, input: CreateProductInput) =
     category: input.category,
     tags: input.tags,
     currency: input.currency,
+    taxRateBps: input.taxRateBps,
     storeVisible: store.status === "ACTIVE",
   };
 
@@ -429,6 +437,7 @@ export const updateProduct = async (
   if (input.description !== undefined) changes.description = input.description;
   if (input.category !== undefined) changes.category = input.category;
   if (input.tags !== undefined) changes.tags = input.tags;
+  if (input.taxRateBps !== undefined) changes.taxRateBps = input.taxRateBps;
 
   if (input.shipping) {
     requireType(product, "PHYSICAL");
@@ -924,12 +933,18 @@ export const getServiceSlots = async (idOrSlug: string, from?: Date, to?: Date) 
     throw badRequest(`Ask for at most ${MARKETPLACE_LIMITS.SLOT_QUERY_DAYS} days at a time`);
   }
 
-  // bookings arrive in phase 4. until then every slot has its full capacity.
+  // places already taken (held by open checkouts or confirmed)
+  const counters = await BookingSlot.find({
+    productId: product._id,
+    slotStart: mongoose.trusted({ $gte: start, $lt: end }),
+  });
+  const booked = new Map(counters.map((c) => [c.slotStart.getTime(), c.booked]));
+
   const slots = generateSlots(availability, start, end, now).map((slot) => ({
     start: slot.start.toISOString(),
     end: slot.end.toISOString(),
     capacity: availability.capacity,
-    remaining: availability.capacity,
+    remaining: Math.max(0, availability.capacity - (booked.get(slot.start.getTime()) ?? 0)),
   }));
   return { timezone: availability.timezone, durationMinutes: availability.durationMinutes, slots };
 };

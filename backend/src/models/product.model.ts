@@ -1,5 +1,6 @@
 import mongoose, { Schema, type HydratedDocument, type InferSchemaType } from "mongoose";
 import {
+  MAX_TAX_RATE_BPS,
   PRODUCT_CATEGORIES,
   PRODUCT_STATUSES,
   PRODUCT_TYPES,
@@ -124,6 +125,16 @@ const productSchema = new Schema(
     tags: { type: [String], default: [] },
     images: { type: [imageSchema], default: [] },
     currency: { type: String, enum: SUPPORTED_CURRENCIES, required: true },
+    // gst included in the price, in basis points (1800 = 18%). checkout uses it
+    // to split each line into taxable value + tax.
+    taxRateBps: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+      max: MAX_TAX_RATE_BPS,
+      validate: { validator: Number.isInteger, message: "{PATH} must be a whole number" },
+    },
     status: { type: String, enum: PRODUCT_STATUSES, required: true, default: "DRAFT" },
     blockedReason: { type: String, default: null, maxlength: 500 },
     publishedAt: { type: Date, default: null },
@@ -181,6 +192,7 @@ const common = (product: ProductDocument) => ({
   })),
   currency: product.currency,
   pricePaise: product.pricePaise,
+  taxRateBps: product.taxRateBps,
   createdAt: product.createdAt.toISOString(),
 });
 

@@ -15,7 +15,11 @@ import {
 import { adminRoutes } from "./routes/admin.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
 import { cartRoutes } from "./routes/cart.routes.js";
+import { checkoutRoutes } from "./routes/checkout.routes.js";
+import { commissionRoutes } from "./routes/commission.routes.js";
+import { couponRoutes } from "./routes/coupon.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { orderRoutes } from "./routes/order.routes.js";
 import { productRoutes } from "./routes/product.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
 import { storeRoutes } from "./routes/store.routes.js";
@@ -37,6 +41,9 @@ interface AppOptions {
   sendEmail?: SendEmail;
   // tests pass a fake one so nothing is uploaded to cloudinary
   storage?: FileStorage;
+  // the job queue in the real server. without it, checkouts still expire
+  // (the sweep and reads catch them), tests check what was scheduled.
+  scheduleCheckoutExpiry?: (checkoutId: string, expiresAt: Date) => Promise<void>;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
@@ -49,6 +56,7 @@ export const createApp = ({
   authRateLimitStore,
   sendEmail,
   storage,
+  scheduleCheckoutExpiry,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -60,6 +68,11 @@ export const createApp = ({
     config,
     logger,
     storage: storage ?? createCloudinaryStorage(config),
+  };
+  const checkoutDeps = {
+    config,
+    logger,
+    scheduleExpiry: scheduleCheckoutExpiry ?? (() => Promise.resolve()),
   };
   const authLimiter = rateLimiter(
     config.auth.rateLimit.windowMs,
@@ -103,6 +116,10 @@ export const createApp = ({
   app.use(`${API_PREFIX}/stores`, storeRoutes(marketplaceDeps));
   app.use(`${API_PREFIX}/products`, productRoutes(marketplaceDeps));
   app.use(`${API_PREFIX}/cart`, cartRoutes(config));
+  app.use(`${API_PREFIX}/checkout`, checkoutRoutes(checkoutDeps));
+  app.use(`${API_PREFIX}/orders`, orderRoutes(config));
+  app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
+  app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
   app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));
 
   // these two must stay last

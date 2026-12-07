@@ -2,6 +2,54 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 4: Checkout and orders ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Checkout preview**: prices the cart from the database (same code as the cart page), split into one order per store, with GST, coupon discount and shipping; holds nothing.
+- **Price calculation** (`utils/pricing.ts`, pure): GST-inclusive prices split into taxable value + tax per line; coupon discounts shared across lines by value to the exact paisa; flat per-line shipping; per-order and checkout totals.
+- **Commission**: admin rules per seller, category or globally (`/commissions`), most specific wins, default `DEFAULT_COMMISSION_BPS` (10%). Charged on the taxable value after discount. Each order line keeps the rate it used.
+- **Seller coupons** (`/coupons`): percent (optional cap) or flat, minimum order, start/expiry, usage limit, on/off. One coupon per store per checkout; usage counted atomically and given back when a checkout is cancelled or expires.
+- **Inventory reservations**: stock moves `available → reserved` with one conditional update per line; reservations recorded in `inventoryReservations`.
+- **Booking reservations**: one place per service slot taken with an atomic counter (`bookingSlots`), recorded in `bookings`; the public slots endpoint and the cart now show real remaining places.
+- **Consolidated checkout** with **seller-specific orders**: one transaction creates everything or nothing; one open checkout per user (a new one replaces the old one); orders are immutable price snapshots with human-readable order numbers.
+- **Expiry**: BullMQ (`jobs/checkout-expiry.job.ts`) with a delayed job per checkout plus a sweep every minute, retries with backoff, failed jobs kept; runs inside the API process (`RUN_WORKERS=true`). Reads also expire overdue checkouts on the spot.
+- **Orders API**: buyer (`/orders/mine`), seller (`/orders/selling`, with commission and net), admin (`/orders`).
+- **Products**: `taxRateBps` (GST rate, 0–40%).
+- **Outbox**: `checkout.created/cancelled/expired` events written in the same transaction (the publisher comes with the first consumer).
+- **Docs**: API spec, database design (8 collections), security, architecture (checkout flow, jobs), README, `.env.example`, deployment. Frontend `types/api.ts` has the checkout, order, coupon and commission types.
+
+### Files
+
+- Created: `src/models/{checkout,order,inventory-reservation,booking,booking-slot,coupon,commission-rule,outbox-event}.model.ts`, `src/models/address.schema.ts`, `src/services/{checkout,order,coupon,commission}.service.ts`, `src/controllers/{checkout,order,coupon,commission}.controller.ts`, `src/routes/{checkout,order,coupon,commission}.routes.ts`, `src/jobs/checkout-expiry.job.ts`, `src/utils/pricing.ts`, `tests/unit/pricing.test.ts`, `tests/integration/{checkout,checkout-expiry-job}.test.ts`.
+- Modified: `src/app.ts`, `src/server.ts` (queue, worker, shutdown), `src/config/{constants,env,redis}.ts`, `src/models/product.model.ts`, `src/services/{product,cart}.service.ts`, `package.json` (+ `bullmq`), `.env.example`, `docker-compose.yml`, docs, `frontend/types/api.ts`.
+
+### Tests executed (2026-12-07)
+
+| Check                                                   | Result                                                                 |
+| ------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                                  |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`        | ✅ 236 / 236 (18 files)                                                |
+| `tests/integration/checkout.test.ts` run 3 times        | ✅ 17 / 17 each time (race tests stable)                               |
+| `frontend/types/api.ts`                                 | ✅ strict `tsc` and Prettier on the file (frontend deps not installed) |
+
+New tests (32): 13 unit (GST split, coupon rounding/caps/minimum, order pricing, discount allocation, a 300-order randomised consistency check, totals, commission rule priority, permissions, checkout config) and 19 integration: preview (prices from the database, client prices ignored, no commission shown, nothing held), empty cart and cart issues, checkout across two sellers (orders per store, address only where needed, stock and slot held, expiry scheduled, outbox event), commission snapshot and order privacy (buyer / other buyer / other seller / admin), immutable order snapshot, cancel (everything back exactly once), new checkout replaces the open one, expiry sweep (once, even when run twice), lazy expiry on read, **last unit: two concurrent checkouts → one wins**, **last slot place: three concurrent checkouts → one wins**, coupons (capped percent on its own store only, unknown/other store/minimum, **usage limit 1 with three concurrent checkouts → one use**, ownership, unique codes), commission rules (priority, never changes existing orders, admin only), GST rate validation, admins kept out of checkout, and the real BullMQ worker on Redis (a delayed job expires a checkout once even if scheduled twice; the sweep job).
+
+### Known issues
+
+- **No payment yet**: checkouts stay `PENDING_PAYMENT` until they expire or are cancelled. Paying, confirming holds, emptying the cart and digital entitlements come in Phase 5.
+- Starting a new checkout cancels the open one; Phase 5 must not do that while a payment is in progress.
+- No `Idempotency-Key` on `POST /checkout` yet (a double submit is harmless: the second replaces the first). Idempotency keys arrive with payments.
+- Shipping is a flat charge per physical line and carries no GST. TCS/TDS and GST on the commission are not computed (ledger, Phase 8).
+- One coupon per store; no per-customer coupon limit.
+- Outbox events are written but nothing publishes them yet.
+- Booking cancellation, rescheduling, completion and order fulfilment (shipping, delivery) need paid orders and come later.
+- GST slabs are not hard-coded (any whole rate 0–40% is accepted); the seller is responsible for picking the right rate.
+
+### Next recommended milestone
+
+**Phase 5: Razorpay** (payment records and attempts, provider order creation, signature verification, payment state machine, idempotency keys, then confirming holds, emptying the cart and creating entitlements on verified payment).
+
 ## Phase 3: Marketplace ✅ (2026-12-07)
 
 ### Completed tasks
@@ -36,7 +84,7 @@ New tests (73): 36 unit (slot generation across daylight saving, time zones, not
 
 ### Known issues
 
-- **No bookings or reservations yet**: slots always show full capacity and cart stock is a friendly check only. Stock is reserved and slots are booked at checkout (Phase 4).
+- ~~No bookings or reservations yet~~: added in Phase 4 (the cart's stock check is still only a friendly check; checkout holds the stock).
 - **Shipping is a flat charge per product**; no zones or weight-based rates.
 - Cloudinary's free plan limits raw files to 10 MB (the default `UPLOAD_FILE_MAX_BYTES`).
 - A suspended seller keeps the `SELLER` role; they are blocked by the `APPROVED` check instead.

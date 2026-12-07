@@ -95,6 +95,13 @@ const envSchema = z.object({
     .positive()
     .default(10 * 1024 * 1024),
   DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
+
+  // checkout: how long stock and slots stay held while the customer pays
+  CHECKOUT_TTL_MINUTES: z.coerce.number().int().min(5).max(60).default(15),
+  // platform commission when no admin rule matches (1000 bps = 10%)
+  DEFAULT_COMMISSION_BPS: z.coerce.number().int().min(0).max(5_000).default(1_000),
+  // run the background job workers (bullmq) inside this api process
+  RUN_WORKERS: booleanString.default(true),
 });
 
 // reads env variables, checks them and returns one config object
@@ -207,6 +214,11 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
       fileMaxBytes: env.UPLOAD_FILE_MAX_BYTES,
       downloadUrlTtlSeconds: env.DOWNLOAD_URL_TTL_SECONDS,
     },
+    checkout: {
+      ttlMinutes: env.CHECKOUT_TTL_MINUTES,
+      defaultCommissionBps: env.DEFAULT_COMMISSION_BPS,
+    },
+    jobs: { runWorkers: env.RUN_WORKERS },
   };
 };
 

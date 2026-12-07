@@ -38,3 +38,9 @@ export const createRateLimitStore = (redis: Redis, prefix: string) =>
     sendCommand: (command: string, ...args: string[]) =>
       redis.call(command, ...args) as Promise<RedisReply>,
   });
+
+// bullmq needs its own connections: workers wait on blocking commands, so
+// requests must never time out (maxRetriesPerRequest: null). do not reuse the
+// fail-fast client above for queues.
+export const createQueueConnection = (url: string, name: string) =>
+  new Redis(url, { connectionName: name, maxRetriesPerRequest: null });

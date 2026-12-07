@@ -70,12 +70,35 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 | Query injection       | `sanitizeFilter` on globally; text search uses `$text` (no user regex); operator-shaped query keys (`type[$ne]=`) are dropped by Zod (tested)                                                 | `db.ts`, `searchProducts`                   |
 | Secret redaction      | `apiSecret` / `api_secret` added to log redaction                                                                                                                                             | `config/logger.ts`                          |
 
+## Checkout and orders (Phase 4)
+
+| Area                 | Control                                                                                                                                                                                                    | Where                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Server-side amounts  | Checkout schemas accept no prices; every price, tax, discount, shipping charge and commission is computed from the database inside the transaction. Extra fields such as `totalPaise` are ignored (tested) | `checkout.service.ts`, `utils/pricing.ts` |
+| Integer money        | All maths in whole paise with BigInt helpers; discount allocation and tax splits always add up exactly (property test over 300 random orders)                                                              | `utils/pricing.ts`                        |
+| Overselling          | Stock, slot places and coupon uses are each taken with one conditional atomic update inside the checkout transaction; concurrent checkouts for the last unit/place/use give exactly one winner (tested)    | `holdStock`, `holdSlot`, `holdCoupon`     |
+| All or nothing       | Holds, orders, checkout and outbox event are written in one transaction: a failure leaves nothing held                                                                                                     | `createCheckout`                          |
+| Release exactly once | Each hold flips `HELD → RELEASED` with a conditional update before its units are returned; cancel and expiry can run any number of times (tested)                                                          | `releaseCheckout`                         |
+| Holding abuse        | One open checkout per user (unique partial index); holds expire after `CHECKOUT_TTL_MINUTES`; 10 units per line, 50 lines                                                                                  | `checkout.model.ts`                       |
+| Order privacy        | Buyers see only their orders, sellers only their stores' orders (others get `404`); commission and seller net are never sent to buyers (tested)                                                            | `order.service.ts`                        |
+| Immutable snapshots  | Order items, prices, totals, coupon and address are `immutable` in the schema; changes through Mongoose are dropped (tested)                                                                               | `order.model.ts`                          |
+| Commission control   | Only admins manage rules; one active rule per target (unique index); orders keep the rate they used; changes audited                                                                                       | `commission.service.ts`                   |
+| Coupons              | Codes unique marketplace-wide, seller can only use own stores, discount cannot be edited after creation, usage limit enforced atomically                                                                   | `coupon.service.ts`                       |
+| Background jobs      | BullMQ on dedicated Redis connections; jobs are safe to run twice; retries with exponential backoff; failed jobs kept (dead-letter list); a sweep every minute covers lost jobs                            | `jobs/checkout-expiry.job.ts`             |
+
+### Known trade-offs (Phase 4)
+
+- **Starting a new checkout cancels the open one.** Phase 5 must refuse this while a payment for the open checkout is in progress.
+- **No idempotency key on `POST /checkout`.** The one-open-checkout rule makes a double submit harmless (the second replaces the first). Idempotency keys arrive with payments (Phase 5).
+- **Tax collected at source (TCS) / TDS (194-O)** and GST on the platform commission are not computed yet (ledger, Phase 8).
+
 ## Planned controls
 
 | Phase | Control                                                                                                                                                 |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2 ✅  | Done, see above                                                                                                                                         |
 | 3 ✅  | Done, see above                                                                                                                                         |
+| 4 ✅  | Done, see above                                                                                                                                         |
 | 5–7   | Server-side amount computation only; payment signature verification; raw-body HMAC webhook verification with constant-time comparison; idempotency keys |
 | 10    | Dependency auditing in CI, security review, load testing                                                                                                |
 

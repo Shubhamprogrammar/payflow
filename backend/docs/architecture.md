@@ -43,16 +43,17 @@ PayFlow is a **modular monolith**. There is one deployable API process organised
 
 The backend uses a flat MVC-style layout. A request goes `routes → controllers → services → models`.
 
-| Path           | Purpose                                                                                                                                                                                                                                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config/`      | `env.ts` (Zod-validated config), `constants.ts`, `logger.ts`, `db.ts` (MongoDB connection, replica-set check, `runInTransaction`), `redis.ts` (Redis client, rate-limit store)                                                                                                                                        |
-| `models/`      | Mongoose models: `user`, `session` (refresh tokens), `auth-token` (email links), `seller`, `audit-log`, `store`, `product`, `cart`                                                                                                                                                                                    |
-| `services/`    | Business logic: `health`, `auth` (passwords, tokens, sessions, email links), `user` (admin user management), `seller` (onboarding), `audit`, `email` (nodemailer or log fallback), `store`, `product` (catalogue, stock, slots, moderation), `cart` (server-side pricing), `storage` (Cloudinary or a 503 stub)       |
-| `controllers/` | Read the request, call a service, send the response. No business logic.                                                                                                                                                                                                                                               |
-| `routes/`      | Express routers that map URLs to controllers                                                                                                                                                                                                                                                                          |
-| `middlewares/` | `request.middleware.ts` (request id, HTTP logging), `security.middleware.ts` (helmet, CORS, rate limit, JSON-only), `auth.middleware.ts` (`requireAuth`, `requirePermission`, `requireRole`, `requireCsrfHeader`), `upload.middleware.ts` (multer, one file, size limit), `error.middleware.ts` (404 + error handler) |
-| `scripts/`     | One-off CLI scripts run on the server (`create-super-admin.ts`)                                                                                                                                                                                                                                                       |
-| `utils/`       | `errors.ts`, `response.ts`, `money.ts`, `validation.ts` (common Zod schemas, slugs, `validateRequest`), `availability.ts` (pure slot generation with time zones)                                                                                                                                                      |
+| Path           | Purpose                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config/`      | `env.ts` (Zod-validated config), `constants.ts`, `logger.ts`, `db.ts` (MongoDB connection, replica-set check, `runInTransaction`), `redis.ts` (Redis client, rate-limit store)                                                                                                                                                                                                      |
+| `models/`      | Mongoose models: `user`, `session` (refresh tokens), `auth-token` (email links), `seller`, `audit-log`, `store`, `product`, `cart`, `checkout`, `order`, `inventory-reservation`, `booking`, `booking-slot`, `coupon`, `commission-rule`, `outbox-event`                                                                                                                            |
+| `services/`    | Business logic: `health`, `auth` (passwords, tokens, sessions, email links), `user` (admin user management), `seller` (onboarding), `audit`, `email` (nodemailer or log fallback), `store`, `product` (catalogue, stock, slots, moderation), `cart` (server-side pricing), `storage` (Cloudinary or a 503 stub), `checkout` (quote, holds, expiry), `order`, `coupon`, `commission` |
+| `controllers/` | Read the request, call a service, send the response. No business logic.                                                                                                                                                                                                                                                                                                             |
+| `routes/`      | Express routers that map URLs to controllers                                                                                                                                                                                                                                                                                                                                        |
+| `middlewares/` | `request.middleware.ts` (request id, HTTP logging), `security.middleware.ts` (helmet, CORS, rate limit, JSON-only), `auth.middleware.ts` (`requireAuth`, `requirePermission`, `requireRole`, `requireCsrfHeader`), `upload.middleware.ts` (multer, one file, size limit), `error.middleware.ts` (404 + error handler)                                                               |
+| `jobs/`        | BullMQ queues and workers (`checkout-expiry.job.ts`)                                                                                                                                                                                                                                                                                                                                |
+| `scripts/`     | One-off CLI scripts run on the server (`create-super-admin.ts`)                                                                                                                                                                                                                                                                                                                     |
+| `utils/`       | `errors.ts`, `response.ts`, `money.ts`, `validation.ts` (common Zod schemas, slugs, `validateRequest`), `availability.ts` (pure slot generation with time zones), `pricing.ts` (pure checkout maths: GST split, discounts, commission)                                                                                                                                              |
 
 ## HTTP request pipeline
 
@@ -67,7 +68,7 @@ Order matters and is fixed in `src/app.ts`:
 7. _(Phase 7)_ **raw-body webhook routes**: before JSON parsing, so HMAC signatures can be verified over the exact bytes.
 8. **Upload routes** (`upload.routes.ts`): multipart endpoints (store logo, product images, digital files). Mounted here so `requireJson` does not reject them; each one runs `requireAuth` and `requirePermission` before multer reads the body.
 9. `requireJson` + `express.json({ limit })`: 415 for non-JSON bodies, 413 over the limit.
-10. `cookieParser` (only the refresh-token cookie is read), then feature routers under `/api/v1`: `/auth` (with a stricter per-route auth rate limiter on credential endpoints), `/users`, `/sellers`, `/stores`, `/products`, `/cart`, `/admin`. Protected routers start with `requireAuth`, then `requirePermission(...)` per route.
+10. `cookieParser` (only the refresh-token cookie is read), then feature routers under `/api/v1`: `/auth` (with a stricter per-route auth rate limiter on credential endpoints), `/users`, `/sellers`, `/stores`, `/products`, `/cart`, `/checkout`, `/orders`, `/coupons`, `/commissions`, `/admin`. Protected routers start with `requireAuth`, then `requirePermission(...)` per route.
 11. `notFoundHandler` → `errorHandler`: single place that shapes error responses.
 
 Express 5 forwards rejected promises from async handlers to the error handler, so handlers need no try/catch.
@@ -75,6 +76,21 @@ Express 5 forwards rejected promises from async handlers to the error handler, s
 ### Marketplace dependencies
 
 Store, product, upload and admin routers receive `MarketplaceDeps { config, logger, storage }` from `createApp`. `storage` is a `FileStorage` (Cloudinary in the real server, an in-memory fake in tests, passed via `createApp({ storage })`). Without Cloudinary settings outside production, the server still starts and only uploads answer `503`.
+
+### Checkout flow and background jobs
+
+`POST /checkout` → `checkout.controller` → `checkout.service.createCheckout`, which inside one `runInTransaction`:
+
+1. cancels the user's open checkout (giving its holds back),
+2. loads and re-prices the cart (`cart.service.loadPricedCart`, the same code the cart page uses) and builds one quote per store with `utils/pricing.ts`,
+3. takes one coupon use, holds stock (`products` + `inventoryReservations`) and slot places (`bookingSlots` + `bookings`) with conditional updates,
+4. writes the orders, the checkout and a `checkout.created` outbox event.
+
+Mongoose re-runs the whole function on a transient write conflict, so it creates all ids and times inside. After the commit, and outside the transaction, it asks the queue to expire the checkout at `expiresAt`. If Redis is down this only logs a warning.
+
+Expiry runs in BullMQ (`jobs/checkout-expiry.job.ts`): a delayed `expire` job per checkout plus a `sweep` job every minute. By default the worker runs inside the API process (`RUN_WORKERS=true`, started in `server.ts`); set it to `false` to run workers elsewhere later. Expiring is safe to repeat, and reading a checkout past its time expires it on the spot, so nothing depends on the job running exactly on time.
+
+`createApp` receives `scheduleCheckoutExpiry` (the real queue in `server.ts`, a recorder in tests, a no-op if left out).
 
 ## Repository layout: two independent apps
 

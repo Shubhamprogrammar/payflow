@@ -1,6 +1,7 @@
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 import { z } from "zod";
 import { MARKETPLACE_LIMITS, type CurrencyCode } from "../config/constants.js";
+import { BookingSlot } from "../models/booking-slot.model.js";
 import { Cart, type CartDocument } from "../models/cart.model.js";
 import { Product, type ProductDocument } from "../models/product.model.js";
 import { isBookableSlot } from "../utils/availability.js";
@@ -139,10 +140,43 @@ export const priceCart = (
 
 // ---------- helpers ----------
 
-const toProductInfo = (product: ProductDocument, now: Date): CartProductInfo => {
+// "productId|2026-12-10T03:30:00.000Z", the key of one service slot
+export const slotKey = (productId: string, start: Date) => `${productId}|${start.toISOString()}`;
+
+// the slots (from these cart lines) that have no place left
+export const findFullSlots = async (
+  lines: { productId: string; slotStart: Date | null }[],
+  products: Map<string, ProductDocument>,
+  session?: ClientSession,
+) => {
+  const wanted = lines.filter((line) => line.slotStart !== null);
+  if (wanted.length === 0) return new Set<string>();
+  const counters = await BookingSlot.find(
+    {
+      // $or with plain values only, so sanitizeFilter has nothing to strip
+      $or: wanted.map((line) => ({ productId: line.productId, slotStart: line.slotStart })),
+    },
+    null,
+    { session },
+  );
+  const full = new Set<string>();
+  for (const counter of counters) {
+    const productId = counter.productId.toString();
+    const capacity = products.get(productId)?.service?.capacity ?? 0;
+    if (counter.booked >= capacity) full.add(slotKey(productId, counter.slotStart));
+  }
+  return full;
+};
+
+const toProductInfo = (
+  product: ProductDocument,
+  now: Date,
+  fullSlots: Set<string>,
+): CartProductInfo => {
   const availability = availabilityFor(product);
+  const id = product._id.toString();
   return {
-    id: product._id.toString(),
+    id,
     type: product.type,
     title: product.title,
     storeId: product.storeId.toString(),
@@ -165,7 +199,8 @@ const toProductInfo = (product: ProductDocument, now: Date): CartProductInfo => 
         ? {
             pricePaise: product.service.pricePaise,
             durationMinutes: product.service.durationMinutes,
-            isBookable: (start) => isBookableSlot(availability, start, now),
+            isBookable: (start) =>
+              !fullSlots.has(slotKey(id, start)) && isBookableSlot(availability, start, now),
           }
         : null,
   };
@@ -179,25 +214,40 @@ const emptyCart = () => ({
   hasIssues: false,
 });
 
-const priceCartDocument = async (cart: CartDocument | null) => {
-  if (!cart || cart.items.length === 0 || !cart.currency) return emptyCart();
+// loads the cart with its products and prices it from current data.
+// checkout uses the same function (inside its transaction) so the cart page and
+// the checkout can never disagree about a price.
+export const loadPricedCart = async (userId: string, session?: ClientSession) => {
+  const cart = await Cart.findOne({ userId }, null, { session });
+  if (!cart || cart.items.length === 0 || !cart.currency) return null;
 
   const ids = cart.items.map((item) => item.productId);
-  const products = await Product.find({ _id: mongoose.trusted({ $in: ids }) });
-  const now = new Date();
-  const infos = new Map(products.map((p) => [p._id.toString(), toProductInfo(p, now)]));
+  const found = await Product.find({ _id: mongoose.trusted({ $in: ids }) }, null, { session });
+  const products = new Map(found.map((p) => [p._id.toString(), p]));
+  const lines = cart.items.map((item) => ({
+    id: item._id.toString(),
+    productId: item.productId.toString(),
+    sku: item.sku ?? null,
+    slotStart: item.slotStart ?? null,
+    quantity: item.quantity,
+  }));
 
-  return priceCart(
-    cart.items.map((item) => ({
-      id: item._id.toString(),
-      productId: item.productId.toString(),
-      sku: item.sku ?? null,
-      slotStart: item.slotStart ?? null,
-      quantity: item.quantity,
-    })),
-    infos,
-    cart.currency,
+  const fullSlots = await findFullSlots(lines, products, session);
+  const now = new Date();
+  const infos = new Map(
+    [...products.entries()].map(([id, p]) => [id, toProductInfo(p, now, fullSlots)]),
   );
+  return {
+    cart,
+    currency: cart.currency,
+    products,
+    priced: priceCart(lines, infos, cart.currency),
+  };
+};
+
+const priceCartDocument = async (cart: CartDocument | null) => {
+  if (!cart) return emptyCart();
+  return (await loadPricedCart(cart.userId.toString()))?.priced ?? emptyCart();
 };
 
 // saving fails if another request changed the cart since we loaded it
@@ -221,7 +271,8 @@ const findItem = (cart: CartDocument | null, itemId: string) => {
 
 // ---------- actions ----------
 
-export const getCart = async (userId: string) => priceCartDocument(await Cart.findOne({ userId }));
+export const getCart = async (userId: string) =>
+  (await loadPricedCart(userId))?.priced ?? emptyCart();
 
 export const addCartItem = async (user: AuthUser, input: AddCartItemInput) => {
   const product = await Product.findOne({
@@ -252,6 +303,10 @@ export const addCartItem = async (user: AuthUser, input: AddCartItemInput) => {
     slotStart = new Date(input.slotStart);
     if (!availability || !isBookableSlot(availability, slotStart, new Date())) {
       throw conflict("This time slot is not available");
+    }
+    const counter = await BookingSlot.findOne({ productId: product._id, slotStart });
+    if (counter && counter.booked >= availability.capacity) {
+      throw conflict("This time slot is fully booked");
     }
     quantity = 1;
   }

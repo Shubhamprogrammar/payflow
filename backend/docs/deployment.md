@@ -58,13 +58,13 @@ Server timeouts: `keepAliveTimeout` 65s (longer than typical 60s LB idle timeout
 
 ## Production targets (Phase 10)
 
-| Component | Target                                                          | Notes                                                                                                           |
-| --------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Frontend  | Vercel                                                          | Set `NEXT_PUBLIC_API_URL`; optional `API_URL_INTERNAL`                                                          |
-| API       | Render or AWS (ECS/Fargate or App Runner) from the Docker image | Set `TRUST_PROXY=1` behind one LB; liveness → `/api/v1/health/live`, readiness → `/api/v1/health/ready`         |
-| MongoDB   | MongoDB Atlas                                                   | Replica set; `MONGODB_AUTO_INDEX=false`; indexes built by a migration script                                    |
-| Redis     | Managed Redis (Upstash / ElastiCache / Render Key Value)        | Must allow `noeviction` for BullMQ; use `rediss://`                                                             |
-| Files     | Cloudinary                                                      | Set `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` (required in production). Free plan: raw files ≤ 10 MB |
+| Component | Target                                                          | Notes                                                                                                                                                   |
+| --------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Frontend  | Vercel                                                          | Set `NEXT_PUBLIC_API_URL`; optional `API_URL_INTERNAL`                                                                                                  |
+| API       | Render or AWS (ECS/Fargate or App Runner) from the Docker image | Set `TRUST_PROXY=1` behind one LB; liveness → `/api/v1/health/live`, readiness → `/api/v1/health/ready`                                                 |
+| MongoDB   | MongoDB Atlas                                                   | Replica set; `MONGODB_AUTO_INDEX=false`; indexes built by a migration script                                                                            |
+| Redis     | Managed Redis (Upstash / ElastiCache / Render Key Value)        | Must allow `noeviction` for BullMQ; use `rediss://`. Shared by rate limits and BullMQ jobs (checkout expiry; the worker runs inside the API by default) |
+| Files     | Cloudinary                                                      | Set `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` (required in production). Free plan: raw files ≤ 10 MB                                         |
 
 ## CI
 

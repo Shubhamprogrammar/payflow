@@ -3,7 +3,17 @@ import { createApp } from "./app.js";
 import { checkMongoHealth, connectDB, disconnectDB } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
-import { checkRedisHealth, connectRedis, createRateLimitStore } from "./config/redis.js";
+import {
+  checkRedisHealth,
+  connectRedis,
+  createQueueConnection,
+  createRateLimitStore,
+} from "./config/redis.js";
+import {
+  createCheckoutExpiryQueue,
+  scheduleCheckoutExpiry,
+  startCheckoutExpiryWorker,
+} from "./jobs/checkout-expiry.job.js";
 
 const startServer = async () => {
   const config = loadConfig(process.env);
@@ -11,6 +21,18 @@ const startServer = async () => {
 
   await connectDB(config.mongo.uri, config.mongo.autoIndex, logger);
   const redis = await connectRedis(config.redis.url, logger);
+
+  // background jobs (bullmq) use their own redis connections
+  const queueConnection = createQueueConnection(config.redis.url, "payflow-queue");
+  const checkoutExpiryQueue = createCheckoutExpiryQueue(queueConnection);
+  // RUN_WORKERS=false when the workers run in a separate process
+  const workerConnection = config.jobs.runWorkers
+    ? createQueueConnection(config.redis.url, "payflow-worker")
+    : null;
+  const worker = workerConnection
+    ? await startCheckoutExpiryWorker(checkoutExpiryQueue, workerConnection, logger)
+    : null;
+  if (worker) logger.info("Background workers started in this process");
 
   // becomes true when we start shutting down, so /health/ready returns 503
   let shuttingDown = false;
@@ -20,6 +42,7 @@ const startServer = async () => {
     logger,
     rateLimitStore: createRateLimitStore(redis, "payflow:rl:global:"),
     authRateLimitStore: createRateLimitStore(redis, "payflow:rl:auth:"),
+    scheduleCheckoutExpiry: scheduleCheckoutExpiry(checkoutExpiryQueue),
     healthChecks: {
       mongodb: checkMongoHealth,
       redis: () => checkRedisHealth(redis),
@@ -68,6 +91,10 @@ const startServer = async () => {
             server.closeIdleConnections();
           }),
       ],
+      // let a running job finish before closing its connections
+      ["workers", () => worker?.close() ?? Promise.resolve()],
+      ["queues", () => checkoutExpiryQueue.close()],
+      ["queue redis", () => Promise.all([queueConnection.quit(), workerConnection?.quit()])],
       ["redis", () => redis.quit()],
       ["mongodb", disconnectDB],
     ];

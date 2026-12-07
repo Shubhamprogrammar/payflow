@@ -190,6 +190,8 @@ interface ProductBase {
   readonly currency: string;
   // the lowest price (cheapest variant for physical products)
   readonly pricePaise: number;
+  // gst included in the price, in basis points (1800 = 18%)
+  readonly taxRateBps: number;
   readonly createdAt: string;
   readonly service: ServiceDetails | null;
 }
@@ -304,4 +306,143 @@ export interface Cart {
   readonly itemCount: number;
   readonly subtotalPaise: number;
   readonly hasIssues: boolean;
+}
+
+// ---------- checkout and orders (Phase 4) ----------
+// prices include gst. every amount comes from the server; show them, never
+// recompute what will be charged.
+
+export type CheckoutStatus = "PENDING_PAYMENT" | "PAID" | "EXPIRED" | "CANCELLED";
+export type OrderStatus = "PENDING_PAYMENT" | "PAID" | "EXPIRED" | "CANCELLED";
+export type CouponKind = "PERCENT" | "FLAT";
+export type CommissionScope = "GLOBAL" | "CATEGORY" | "SELLER";
+
+export interface ShippingAddress {
+  readonly name: string;
+  readonly phone: string;
+  readonly line1: string;
+  readonly line2: string | null;
+  readonly city: string;
+  readonly state: string;
+  readonly postalCode: string;
+  readonly country: string;
+}
+
+// what a buyer sees (no commission)
+export interface CustomerTotals {
+  readonly itemsSubtotalPaise: number;
+  readonly discountPaise: number;
+  readonly shippingPaise: number;
+  // already included in totalPaise
+  readonly taxPaise: number;
+  readonly totalPaise: number;
+}
+
+export interface SellerTotals extends CustomerTotals {
+  readonly commissionPaise: number;
+  readonly sellerNetPaise: number;
+}
+
+export interface CheckoutLine {
+  readonly productId: string;
+  readonly type: ProductType;
+  readonly title: string;
+  readonly sku: string | null;
+  readonly variantTitle: string | null;
+  readonly slotStart: string | null;
+  readonly slotEnd: string | null;
+  readonly quantity: number;
+  readonly unitPricePaise: number;
+  readonly discountPaise: number;
+  readonly lineTotalPaise: number;
+  readonly taxRateBps: number;
+  readonly taxPaise: number;
+  readonly shippingPaise: number;
+}
+
+// POST /checkout/preview
+export interface CheckoutPreview {
+  readonly currency: string;
+  readonly requiresShippingAddress: boolean;
+  readonly orders: readonly {
+    readonly storeId: string;
+    readonly storeName: string;
+    readonly coupon: { readonly code: string; readonly discountPaise: number } | null;
+    readonly items: readonly CheckoutLine[];
+    readonly totals: CustomerTotals;
+  }[];
+  readonly totals: CustomerTotals;
+}
+
+export interface CustomerOrder {
+  readonly id: string;
+  readonly orderNumber: string;
+  readonly checkoutId: string;
+  readonly storeId: string;
+  readonly storeName: string;
+  readonly status: OrderStatus;
+  readonly currency: string;
+  readonly items: readonly (CheckoutLine & { readonly id: string })[];
+  readonly coupon: { readonly code: string; readonly discountPaise: number } | null;
+  readonly shippingAddress: ShippingAddress | null;
+  readonly totals: CustomerTotals;
+  readonly createdAt: string;
+  readonly closedAt: string | null;
+}
+
+// GET /orders/selling and the admin order endpoints
+export interface SellerOrder extends Omit<CustomerOrder, "items" | "totals"> {
+  readonly sellerId: string;
+  readonly customerId: string;
+  readonly items: readonly (CheckoutLine & {
+    readonly id: string;
+    readonly taxablePaise: number;
+    readonly commissionBps: number;
+    readonly commissionPaise: number;
+  })[];
+  readonly totals: SellerTotals;
+}
+
+export interface Checkout {
+  readonly id: string;
+  readonly status: CheckoutStatus;
+  readonly currency: string;
+  readonly couponCodes: readonly string[];
+  readonly totals: CustomerTotals;
+  // stock and slots are held until then
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly closedAt: string | null;
+  readonly orders: readonly CustomerOrder[];
+}
+
+export interface Coupon {
+  readonly id: string;
+  readonly storeId: string;
+  readonly code: string;
+  readonly kind: CouponKind;
+  readonly percentBps: number | null;
+  readonly maxDiscountPaise: number | null;
+  readonly amountPaise: number | null;
+  readonly currency: string;
+  readonly minOrderPaise: number;
+  readonly startsAt: string;
+  readonly expiresAt: string | null;
+  readonly usageLimit: number | null;
+  readonly used: number;
+  readonly active: boolean;
+  readonly createdAt: string;
+}
+
+export interface CommissionRule {
+  readonly id: string;
+  readonly scope: CommissionScope;
+  readonly category: string | null;
+  readonly sellerId: string | null;
+  readonly rateBps: number;
+  readonly active: boolean;
+  readonly note: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
