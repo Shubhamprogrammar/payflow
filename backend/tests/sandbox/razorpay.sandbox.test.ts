@@ -18,6 +18,7 @@ describe.skipIf(!keyId.startsWith("rzp_test_") || !keySecret)("razorpay sandbox"
       receipt: `sandbox-${Date.now().toString(36)}`,
       notes: { purpose: "payflow sandbox test" },
       captureWithinMinutes: 30,
+      idempotencyKey: "test-key-1",
     });
     expect(order.id).toMatch(/^order_/);
     expect(order).toMatchObject({ amountPaise: 10_000, currency: "INR", status: "CREATED" });
@@ -40,6 +41,7 @@ describe.skipIf(!keyId.startsWith("rzp_test_") || !keySecret)("razorpay sandbox"
         receipt: "x",
         notes: {},
         captureWithinMinutes: 30,
+        idempotencyKey: "test-key-1",
       })
       .catch((e: unknown) => e);
     expect(isProviderError(error) && error.kind).toBe("REJECTED");

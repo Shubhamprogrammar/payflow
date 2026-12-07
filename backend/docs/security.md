@@ -112,19 +112,38 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 
 - **Refunds are not executed yet** (Phase 7): payments flagged `refundRequired` must be refunded by hand from the Razorpay dashboard until then.
 - **No webhooks yet** (Phase 7): recovery relies on the browser's verify call, the customer's reconcile button and the expiry worker's reconcile.
-- **No `Idempotency-Key` header yet** (Phase 6). Payment creation and verification are idempotent by design (one payment per checkout, conditional updates), so retries are already safe.
 - Razorpay's `manual_expiry_period` is set to the checkout TTL + 15 minutes. If Razorpay refuses this value for an account, order creation fails with `503` (visible in the sandbox test).
+
+## Payment orchestration (Phase 6)
+
+| Area                  | Control                                                                                                                                                                                             | Where                                 |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Idempotency           | `Idempotency-Key` required on payment start and provider switch; atomic reservation (unique index), payload hash → `422` on reuse, concurrent duplicates → `409`, replay of stored answers (tested) | `idempotency.middleware.ts`           |
+| No double charge      | A payment changes provider only after the old provider answers and shows no try in flight; an `UNCERTAIN` answer blocks the switch (tested with the provider down)                                  | `switchPaymentProvider`               |
+| Abandoned orders      | Stripe orders are cancelled before switching; money arriving on an abandoned order is never captured, and money the provider captured by itself is flagged for refund (tested)                      | `settle`, `switchPaymentProvider`     |
+| Provider-side retries | Stripe calls carry an `Idempotency-Key` (order: per payment and attempt time; capture: per charge), so a retried call cannot create or capture twice                                                | `stripe.provider.ts`, `orderInput`    |
+| Stripe confirmation   | Stripe has no browser signature: `verifyPayment` always answers false and the outcome is read from Stripe's charges for that PaymentIntent                                                          | `stripe.provider.ts`, `verifyPayment` |
+| Admin limits          | Routing settings cannot promise a currency or method the adapter cannot handle; changes and health resets are audited; only `payment-providers:manage` (admins) (tested)                            | `payment-provider.service.ts`         |
+| Secrets               | `STRIPE_SECRET_KEY` never leaves the server; the admin API shows only `mode` (TEST/LIVE); `secretKey`, `clientSecret`, `client_secret` are redacted in logs; the client secret is never stored      | `env.ts`, `config/logger.ts`          |
+| Config                | Stripe keys both or none, and both test or both live (tested)                                                                                                                                       | `env.ts`                              |
+
+### Known trade-offs (Phase 6)
+
+- Razorpay cannot cancel an order, so a customer who still has the old Razorpay window open after switching could authorise there; that money is never captured and the bank releases it (Razorpay releases uncaptured authorisations after `manual_expiry_period`).
+- The circuit breaker is shared through MongoDB, so a provider outage costs one database write per failed call; healthy calls cost nothing unless the provider was failing.
+- Idempotency covers the HTTP layer; a request killed after the provider call but before the answer is saved frees its key after 60 s, and the retry is still safe because the payment logic itself is idempotent (one payment per checkout, claimed provider orders, provider idempotency keys).
 
 ## Planned controls
 
-| Phase | Control                                                                                     |
-| ----- | ------------------------------------------------------------------------------------------- |
-| 2 ✅  | Done, see above                                                                             |
-| 3 ✅  | Done, see above                                                                             |
-| 4 ✅  | Done, see above                                                                             |
-| 5 ✅  | Done, see above                                                                             |
-| 6–7   | Idempotency keys; raw-body HMAC webhook verification with constant-time comparison; refunds |
-| 10    | Dependency auditing in CI, security review, load testing                                    |
+| Phase | Control                                                                   |
+| ----- | ------------------------------------------------------------------------- |
+| 2 ✅  | Done, see above                                                           |
+| 3 ✅  | Done, see above                                                           |
+| 4 ✅  | Done, see above                                                           |
+| 5 ✅  | Done, see above                                                           |
+| 6 ✅  | Done, see above                                                           |
+| 7     | Raw-body HMAC webhook verification with constant-time comparison; refunds |
+| 10    | Dependency auditing in CI, security review, load testing                  |
 
 ## Never
 

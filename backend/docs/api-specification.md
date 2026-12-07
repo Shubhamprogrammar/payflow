@@ -45,7 +45,7 @@ Base path: **`/api/v1`**. JSON only. This hand-written document is the API contr
 | `CONFLICT`               | 409  | State conflict (duplicate, invalid transition)             |
 | `PAYLOAD_TOO_LARGE`      | 413  | Body exceeds `REQUEST_BODY_LIMIT`                          |
 | `UNSUPPORTED_MEDIA_TYPE` | 415  | Body is not `application/json`                             |
-| `IDEMPOTENCY_CONFLICT`   | 422  | Idempotency-Key reused with a different payload (Phase 6)  |
+| `IDEMPOTENCY_CONFLICT`   | 422  | Idempotency-Key reused with a different payload            |
 | `RATE_LIMITED`           | 429  | Too many requests; see `RateLimit` / `Retry-After` headers |
 | `INTERNAL_ERROR`         | 500  | Unexpected error (logged with the request id)              |
 | `SERVICE_UNAVAILABLE`    | 503  | Dependency unavailable                                     |
@@ -58,6 +58,7 @@ Base path: **`/api/v1`**. JSON only. This hand-written document is the API contr
 | `X-PayFlow-CSRF`                | request   | Must be `1` on `POST /auth/refresh` and `POST /auth/logout` (cookie-authenticated)             |
 | `X-Request-Id`                  | both      | Optional on requests (8–128 chars of `[A-Za-z0-9._-]`); always present on responses            |
 | `Idempotency-Key`               | request   | Required on money-moving POSTs from Phase 6 (8–128 chars of `[A-Za-z0-9_-]`, UUID recommended) |
+| `Idempotent-Replayed`           | response  | `true` when the answer is a stored replay of an earlier request with the same key              |
 | `RateLimit`, `RateLimit-Policy` | response  | IETF draft-8 rate-limit headers                                                                |
 
 ### Pagination
@@ -80,28 +81,29 @@ Query: `page` (≥1, default 1), `limit` (1–100, default 20). Schema: `paginat
 
 Routes check **permissions**; roles map to permissions in `src/config/constants.ts` (`ROLE_PERMISSIONS`).
 
-| Permission            | CUSTOMER | SELLER | ADMIN | SUPER_ADMIN |
-| --------------------- | :------: | :----: | :---: | :---------: |
-| `sellers:apply`       |    ✓     |        |       |      ✓      |
-| `users:read`          |          |        |   ✓   |      ✓      |
-| `users:suspend`       |          |        |   ✓   |      ✓      |
-| `users:change-role`   |          |        |   ✓   |      ✓      |
-| `sellers:read`        |          |        |   ✓   |      ✓      |
-| `sellers:review`      |          |        |   ✓   |      ✓      |
-| `stores:manage-own`   |          |   ✓    |       |      ✓      |
-| `products:manage-own` |          |   ✓    |       |      ✓      |
-| `catalog:moderate`    |          |        |   ✓   |      ✓      |
-| `cart:use`            |    ✓     |   ✓    |       |      ✓      |
-| `checkout:use`        |    ✓     |   ✓    |       |      ✓      |
-| `orders:read-own`     |    ✓     |   ✓    |       |      ✓      |
-| `orders:sell`         |          |   ✓    |       |      ✓      |
-| `coupons:manage-own`  |          |   ✓    |       |      ✓      |
-| `orders:read-all`     |          |        |   ✓   |      ✓      |
-| `commissions:manage`  |          |        |   ✓   |      ✓      |
-| `payments:read-all`   |          |        |   ✓   |      ✓      |
-| `payments:reconcile`  |          |        |   ✓   |      ✓      |
-| `admins:manage`       |          |        |       |      ✓      |
-| `audit-logs:read`     |          |        |       |      ✓      |
+| Permission                 | CUSTOMER | SELLER | ADMIN | SUPER_ADMIN |
+| -------------------------- | :------: | :----: | :---: | :---------: |
+| `sellers:apply`            |    ✓     |        |       |      ✓      |
+| `users:read`               |          |        |   ✓   |      ✓      |
+| `users:suspend`            |          |        |   ✓   |      ✓      |
+| `users:change-role`        |          |        |   ✓   |      ✓      |
+| `sellers:read`             |          |        |   ✓   |      ✓      |
+| `sellers:review`           |          |        |   ✓   |      ✓      |
+| `stores:manage-own`        |          |   ✓    |       |      ✓      |
+| `products:manage-own`      |          |   ✓    |       |      ✓      |
+| `catalog:moderate`         |          |        |   ✓   |      ✓      |
+| `cart:use`                 |    ✓     |   ✓    |       |      ✓      |
+| `checkout:use`             |    ✓     |   ✓    |       |      ✓      |
+| `orders:read-own`          |    ✓     |   ✓    |       |      ✓      |
+| `orders:sell`              |          |   ✓    |       |      ✓      |
+| `coupons:manage-own`       |          |   ✓    |       |      ✓      |
+| `orders:read-all`          |          |        |   ✓   |      ✓      |
+| `commissions:manage`       |          |        |   ✓   |      ✓      |
+| `payments:read-all`        |          |        |   ✓   |      ✓      |
+| `payments:reconcile`       |          |        |   ✓   |      ✓      |
+| `payment-providers:manage` |          |        |   ✓   |      ✓      |
+| `admins:manage`            |          |        |       |      ✓      |
+| `audit-logs:read`          |          |        |       |      ✓      |
 
 Extra rules in the services: only a `SUPER_ADMIN` may change, suspend or create `ADMIN`/`SUPER_ADMIN` accounts; nobody may change their own role or suspend themselves; the `SELLER` role is only granted by approving a seller application. The first super admin is created with `npm run create-super-admin` (no API can create one).
 
@@ -377,6 +379,8 @@ Customer totals: `{ itemsSubtotalPaise, discountPaise, shippingPaise, taxPaise, 
 | `GET /checkout/:id`         |                                                                                                                                              | `200` Checkout                                                                                              | `404` not yours                                                                                                                                           |
 | `POST /checkout/:id/cancel` |                                                                                                                                              | `200` Checkout (`CANCELLED`)                                                                                | `404`, `409` already closed                                                                                                                               |
 
+`POST /checkout` accepts an optional `Idempotency-Key`: a retried request with the same key gets the first answer back instead of replacing the checkout.
+
 Checkout: `{ id, status (PENDING_PAYMENT | PAID | EXPIRED | CANCELLED), currency, couponCodes, totals, expiresAt, createdAt, closedAt, paymentId, paidAt, orders: CustomerOrder[] }`.
 
 Creating a checkout, in one transaction: cancels the user's previous open checkout (one open checkout per user), re-prices the cart from the database, holds stock (`available → reserved`), takes a place in each service slot, counts one use of each coupon, creates one order per store and the checkout. Everything is held until `expiresAt` (`CHECKOUT_TTL_MINUTES`, default 15); then, or on cancel, it is all given back exactly once. The cart is not emptied here: the bought lines leave the cart when the payment is captured. Reading a checkout after `expiresAt` shows it as `EXPIRED` even if the job has not run yet, unless a payment was started (then only the worker expires it, after asking the provider). While a payment is being captured the checkout cannot be cancelled or replaced (`409`).
@@ -421,28 +425,44 @@ CommissionRule: `{ id, scope (GLOBAL | CATEGORY | SELLER), category, sellerId, r
 
 All coupon and commission changes are audited.
 
-## Payments (Phase 5)
+## Idempotency (Phase 6)
 
-Razorpay, behind a `PaymentProvider` interface (`services/providers/`). One **Payment** per checkout; each try the customer makes at Razorpay (a declined card, then UPI...) is a **PaymentAttempt**. Without `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET` every `/payments` endpoint answers `503`.
+`POST /payments` and `POST /payments/mine/:id/switch-provider` **require** an `Idempotency-Key` header; `POST /checkout` accepts one. Keys belong to the signed-in user and an endpoint (`scope`), and are kept for `IDEMPOTENCY_TTL_HOURS` (default 24).
+
+| Situation                                               | Answer                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| First request with the key                              | runs normally                                                                |
+| Same key, same body and path params, first one finished | the stored status and body, with `Idempotent-Replayed: true` (not run again) |
+| Same key, first one still running                       | `409`, try again shortly                                                     |
+| Same key, different body or params                      | `422 IDEMPOTENCY_CONFLICT`                                                   |
+| Header missing (where required) or malformed            | `400 VALIDATION_ERROR`                                                       |
+
+Only final answers are stored (any status below 500 except `409` and `429`). A `5xx`, `409` or `429` frees the key, so the client can retry with the **same** key and the operation really runs again. Reservation is atomic (unique index on `{ userId, scope, key }`); a request that dies while holding a key loses it after 60 s.
+
+## Payments (Phases 5 and 6)
+
+Razorpay and Stripe, behind one `PaymentProvider` interface (`services/providers/`). One **Payment** per checkout; each try the customer makes (a declined card, then UPI...) is a **PaymentAttempt**. A payment's provider is chosen when its first provider order is created (see Gateway routing). With no provider configured every `/payments` endpoint answers `503`.
 
 Flow for the frontend:
 
-1. `POST /payments { checkoutId }` → `providerCheckout { provider, key, orderId, amountPaise, currency, timeoutSeconds }`.
-2. Open Razorpay Checkout with `key`, `order_id = orderId`, `amount`, `currency` and `timeout = timeoutSeconds`.
-3. On success, send Razorpay's `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature` to `POST /payments/mine/:id/verify` as `providerOrderId`, `providerPaymentId`, `signature`.
-4. If the answer is `AUTHORIZED` (the capture result was lost) or `503`, call `POST /payments/mine/:id/reconcile` or read `GET /checkout/:id` until it is `PAID`. After a failed try (`payment.failed` in Razorpay Checkout), the customer may simply try again in the same window.
+1. `POST /payments { checkoutId, method?, country? }` with an `Idempotency-Key` → `providerCheckout { provider, key, orderId, clientSecret, amountPaise, currency, timeoutSeconds }`.
+2. Open the provider's checkout:
+   - **RAZORPAY**: Razorpay Checkout with `key`, `order_id = orderId`, `amount`, `currency`, `timeout = timeoutSeconds`. On success send `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature` to `POST /payments/mine/:id/verify` as `providerOrderId`, `providerPaymentId`, `signature`.
+   - **STRIPE**: Stripe.js with the publishable `key` and `clientSecret` (confirm the PaymentIntent). On success send only `{ providerOrderId }` to verify; PayFlow asks Stripe what happened (Stripe has no browser signature).
+3. If the answer is `AUTHORIZED` (the capture result was lost) or `503`, call `POST /payments/mine/:id/reconcile` or read `GET /checkout/:id` until it is `PAID`. After a failed try the customer may try again in the same window, or switch provider (below).
 
-Payment: `{ id, checkoutId, provider, status, amountPaise, currency, providerOrderId, method, lastError { code, description } | null, authorizedAt, capturedAt, failedAt, cancelledAt, createdAt }`. AdminPayment adds `userId`, `capturedProviderPaymentId`, `lastReconciledAt`, `attempts [{ id, providerPaymentId, status, amountPaise, currency, method, errorCode, errorDescription, notCapturedReason, refundRequired, lastSyncedAt, createdAt }]`.
+Payment: `{ id, checkoutId, provider, status, amountPaise, currency, providerOrderId, method, lastError { code, description } | null, authorizedAt, capturedAt, failedAt, cancelledAt, createdAt }`. AdminPayment adds `userId`, `capturedProviderPaymentId`, `lastReconciledAt`, `providerOrders [{ provider, orderId, status (OPEN | ABANDONED), createdAt, abandonedAt }]`, `attempts [{ id, provider, providerPaymentId, providerOrderId, status, amountPaise, currency, method, errorCode, errorDescription, notCapturedReason, refundRequired, lastSyncedAt, createdAt }]`.
 
-| Method & path                       | Who                  | Input                                                       | Success                                     | Errors                                                                                                                                                                         |
-| ----------------------------------- | -------------------- | ----------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /payments`                    | `checkout:use`       | `{ checkoutId }`                                            | `200 { payment, providerCheckout }`         | `400` not INR / under 1.00, `404` not yours, `409` paid / closed / under 60 s left / being prepared (retry), `503` provider not configured or not answering                    |
-| `GET /payments/mine/:id`            | `checkout:use`       |                                                             | `200` Payment                               | `404`                                                                                                                                                                          |
-| `POST /payments/mine/:id/verify`    | `checkout:use`       | `{ providerOrderId, providerPaymentId, signature }`         | `200` Payment (`CAPTURED` when all is well) | `400` bad signature / another order, `404`, `409` not captured because the checkout closed or the amount differs (not charged), or captured too late (will be refunded), `503` |
-| `POST /payments/mine/:id/reconcile` | `checkout:use`       |                                                             | `200` Payment                               | `404`, `503`                                                                                                                                                                   |
-| `GET /payments`                     | `payments:read-all`  | query: `page`, `limit`, `status?`, `userId?`, `checkoutId?` | `200` Payment[] + meta                      |                                                                                                                                                                                |
-| `GET /payments/:id`                 | `payments:read-all`  |                                                             | `200` AdminPayment                          | `404`                                                                                                                                                                          |
-| `POST /payments/:id/reconcile`      | `payments:reconcile` |                                                             | `200` AdminPayment                          | `404`, `503`                                                                                                                                                                   |
+| Method & path                             | Who                  | Input                                                                                   | Success                                     | Errors                                                                                                                                                                                              |
+| ----------------------------------------- | -------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /payments`                          | `checkout:use`       | `{ checkoutId, method? (CARD, UPI, NETBANKING, WALLET), country? }` + `Idempotency-Key` | `200 { payment, providerCheckout }`         | `400` under 1.00 / no key, `404` not yours, `409` paid / closed / under 60 s left / being prepared (retry), `422` key reused, `503` no provider fits (`details` says why) or provider not answering |
+| `POST /payments/mine/:id/switch-provider` | `checkout:use`       | `{ method?, country? }` + `Idempotency-Key`                                             | `200 { payment, providerCheckout }`         | `404`, `409` old provider not answering / a try still in flight / just paid / not started, `422`, `503` no other provider fits                                                                      |
+| `GET /payments/mine/:id`                  | `checkout:use`       |                                                                                         | `200` Payment                               | `404`                                                                                                                                                                                               |
+| `POST /payments/mine/:id/verify`          | `checkout:use`       | `{ providerOrderId, providerPaymentId?, signature? }` (the last two together)           | `200` Payment (`CAPTURED` when all is well) | `400` bad signature / another order, `404`, `409` not captured because the checkout closed or the amount differs (not charged), or captured too late (will be refunded), `503`                      |
+| `POST /payments/mine/:id/reconcile`       | `checkout:use`       |                                                                                         | `200` Payment                               | `404`, `503`                                                                                                                                                                                        |
+| `GET /payments`                           | `payments:read-all`  | query: `page`, `limit`, `status?`, `userId?`, `checkoutId?`                             | `200` Payment[] + meta                      |                                                                                                                                                                                                     |
+| `GET /payments/:id`                       | `payments:read-all`  |                                                                                         | `200` AdminPayment                          | `404`                                                                                                                                                                                               |
+| `POST /payments/:id/reconcile`            | `payments:reconcile` |                                                                                         | `200` AdminPayment                          | `404`, `503`                                                                                                                                                                                        |
 
 Statuses and allowed moves (`utils/payment-state.ts`; every move is a conditional update):
 
@@ -456,8 +476,44 @@ Statuses and allowed moves (`utils/payment-state.ts`; every move is a conditiona
 | `PARTIALLY_REFUNDED`    | `PARTIALLY_REFUNDED`, `REFUNDED`                                           |
 | `CANCELLED`, `REFUNDED` | none                                                                       |
 
-Rules: orders are created with **manual capture**; we capture only while the checkout still holds its stock (the checkout is locked to that try first). Only a captured payment marks the checkout and its orders `PAID`, confirms the holds (`onHand` and `reserved` go down), confirms bookings, creates download grants and removes the bought lines from the cart, all in one transaction. A provider timeout is never treated as a failure.
+Rules: orders are created with **manual capture**; we capture only while the checkout still holds its stock (the checkout is locked to that try first). Only a captured payment marks the checkout and its orders `PAID`, confirms the holds, confirms bookings, creates download grants and removes the bought lines from the cart, all in one transaction. A provider timeout is never treated as a failure.
+
+### Gateway routing
+
+For a **new** provider order PayFlow picks the provider with the lowest `priority` that is configured (keys set), enabled, takes the currency, serves the country (an empty list = every country; defaults to the shipping country), offers the requested method, and is not marked down. Ties go by name. What each provider can do at all (capabilities) caps what an admin may allow:
+
+| Provider | Currencies | Methods                       | Can close an order | Browser needs |
+| -------- | ---------- | ----------------------------- | ------------------ | ------------- |
+| RAZORPAY | INR        | CARD, UPI, NETBANKING, WALLET | no                 | order id      |
+| STRIPE   | USD, INR   | CARD                          | yes                | client secret |
+
+**Provider health (circuit breaker):** only "no answer" (timeout, network error, 5xx, 429) counts against a provider; a clear refusal (bad card, 4xx) does not. After `PROVIDER_FAILURE_THRESHOLD` such failures in a row the provider is `DOWN` for `PROVIDER_COOLDOWN_SECONDS`: no new orders are routed to it, but existing orders are still read, captured and reconciled there. Any successful call resets it. Status: `HEALTHY`, `DEGRADED` (failures below the threshold), `DOWN`.
+
+**No unsafe fallback.** A payment that has no provider order yet is simply routed again on the next `POST /payments` (nothing can have been paid). Once an order exists, the payment moves only through `switch-provider`, which:
+
+1. asks the old provider for every try on the old order; if it does not answer → `409` (a timeout may hide a payment);
+2. settles those tries (a payment that went through is captured instead, `409 "just gone through"`); refuses while a try is still `CREATED` or `AUTHORIZED`;
+3. closes the old order where the provider can (Stripe cancels the PaymentIntent; if that call fails → `409`);
+4. routes again without the old provider and creates the new order;
+5. swaps in one transaction, only if the payment still points at the old order: the old order becomes `ABANDONED`, an outbox event `payment.provider_switched` is written.
+
+Money that still arrives on an abandoned order (Razorpay cannot close orders) is never captured (`notCapturedReason: ORDER_ABANDONED`; the authorisation lapses), and if the provider captured it by itself the try is flagged `refundRequired`. Reconcile checks every order of a payment, old ones included.
+
+**Background recovery:** every 2 minutes a worker reconciles payments stuck in `AUTHORIZED` for over a minute (a capture whose answer was lost). Before a checkout expires its payment is reconciled, and the provider order is cancelled where possible so the bank releases any hold at once.
+
+## `/payment-providers` (`payment-providers:manage`, Phase 6)
+
+ProviderConfig: `{ provider, configured, mode (TEST | LIVE | null), enabled, priority, currencies, countries, methods, capabilities { currencies, methods, cancelOrder, clientSecret }, health { status, consecutiveFailures, lastFailureAt, lastSuccessAt, lastError, openedUntil }, updatedAt }`. Keys are never returned.
+
+| Method & path                                    | Input                                                                               | Success                                                        | Errors                                                                                |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `GET /payment-providers`                         |                                                                                     | `200` ProviderConfig[] (routing order)                         |                                                                                       |
+| `GET /payment-providers/routing-preview`         | query: `currency`, `country?`, `method?`                                            | `200 { chosen, eligible, skipped [{ name, reason }] }`         | `400`                                                                                 |
+| `PATCH /payment-providers/:provider`             | `{ enabled?, priority? (0–1000), currencies?, countries? (ISO alpha-2), methods? }` | `200` ProviderConfig (audited `payment_provider.updated`)      | `400` nothing to update, unknown provider, currency/method the provider cannot handle |
+| `POST /payment-providers/:provider/reset-health` |                                                                                     | `200` ProviderConfig (audited `payment_provider.health_reset`) | `400` unknown provider                                                                |
+
+Skip reasons, checked in this order: `NOT_CONFIGURED`, `DISABLED`, `EXCLUDED`, `CURRENCY`, `COUNTRY`, `METHOD`, `UNHEALTHY`. Defaults: Razorpay priority 10, Stripe 20, everything the provider can do, every country.
 
 ## Planned endpoint groups
 
-`/payment-providers`, `/payment-routing`, `/refunds`, `/webhooks`, `/ledger`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.
+`/refunds`, `/webhooks`, `/ledger`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.

@@ -1,5 +1,5 @@
 import type { Server } from "node:http";
-import { createApp, createPaymentProvider } from "./app.js";
+import { createApp } from "./app.js";
 import { checkMongoHealth, connectDB, disconnectDB } from "./config/db.js";
 import { loadConfig } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
@@ -14,6 +14,7 @@ import {
   scheduleCheckoutExpiry,
   startCheckoutExpiryWorker,
 } from "./jobs/checkout-expiry.job.js";
+import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
 
 const startServer = async () => {
   const config = loadConfig(process.env);
@@ -22,9 +23,13 @@ const startServer = async () => {
   await connectDB(config.mongo.uri, config.mongo.autoIndex, logger);
   const redis = await connectRedis(config.redis.url, logger);
 
-  // one provider for the api and the worker (null if razorpay keys are not set)
-  const paymentProvider = createPaymentProvider(config);
-  if (!paymentProvider) logger.warn("Razorpay keys not set: online payments are turned off");
+  // the same providers for the api and the worker (those whose keys are set)
+  const paymentProviders = createPaymentProviders(config);
+  if (paymentProviders.length === 0) {
+    logger.warn("No payment provider keys set: online payments are turned off");
+  } else {
+    logger.info({ providers: paymentProviders.map((p) => p.name) }, "Payment providers ready");
+  }
 
   // background jobs (bullmq) use their own redis connections
   const queueConnection = createQueueConnection(config.redis.url, "payflow-queue");
@@ -34,11 +39,12 @@ const startServer = async () => {
     ? createQueueConnection(config.redis.url, "payflow-worker")
     : null;
   const worker = workerConnection
-    ? await startCheckoutExpiryWorker(checkoutExpiryQueue, workerConnection, logger, {
-        config,
+    ? await startCheckoutExpiryWorker(
+        checkoutExpiryQueue,
+        workerConnection,
         logger,
-        provider: paymentProvider,
-      })
+        buildPaymentDeps(config, logger, paymentProviders),
+      )
     : null;
   if (worker) logger.info("Background workers started in this process");
 
@@ -51,7 +57,7 @@ const startServer = async () => {
     rateLimitStore: createRateLimitStore(redis, "payflow:rl:global:"),
     authRateLimitStore: createRateLimitStore(redis, "payflow:rl:auth:"),
     scheduleCheckoutExpiry: scheduleCheckoutExpiry(checkoutExpiryQueue),
-    paymentProvider,
+    paymentProviders,
     healthChecks: {
       mongodb: checkMongoHealth,
       redis: () => checkRedisHealth(redis),

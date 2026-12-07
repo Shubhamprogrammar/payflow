@@ -211,6 +211,18 @@ One per paid digital order item: `orderId`, `orderItemId` (**unique**), `custome
 
 `outboxEvents` gained `payment.captured` and `payment.refund_required`.
 
+## Phase 6 collections
+
+`payments`: `provider` is now `RAZORPAY` or `STRIPE` and may change while no order can be charged (switch-provider). New `providerOrders [{ provider, orderId, status (OPEN | ABANDONED), createdAt, abandonedAt }]` keeps every order ever made for the payment, so money on an old order is never missed; `providerOrderId` is the current one. New indexes: `{ "providerOrders.orderId": 1 }`, `{ status, authorizedAt }` (stuck-payment worker). `paymentAttempts.notCapturedReason` gained `ORDER_ABANDONED`. `outboxEvents` gained `payment.provider_switched`.
+
+### `paymentProviderConfigs` (`models/payment-provider-config.model.ts`)
+
+One per provider (`provider` **unique**), created with defaults the first time it is read: `enabled`, `priority` (0–1000, lower first), `currencies`, `countries` (empty = all), `methods`, `updatedBy`, and `health { consecutiveFailures, lastFailureAt, lastSuccessAt, lastError, openedUntil }` (the circuit breaker; shared by every API instance because it lives in MongoDB). Failures are counted with `$inc`; a success clears them with one conditional update only when they are non-zero.
+
+### `idempotencyRecords` (`models/idempotency-record.model.ts`)
+
+`userId`, `scope` (e.g. `payments.start`), `key`, `requestHash` (SHA-256 of the body and path params with sorted keys), `status` (`IN_PROGRESS` / `COMPLETED`), `responseStatus`, `responseBody`, `lockedUntil` (an `IN_PROGRESS` record whose lock ran out may be taken over), `expiresAt`. **Unique** `{ userId, scope, key }` makes the reservation atomic (insert, or a duplicate-key error → read the existing one); **TTL** index on `expiresAt` deletes records after `IDEMPOTENCY_TTL_HOURS`. Nothing is kept in memory, so it works across API instances.
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -219,7 +231,7 @@ One per paid digital order item: `orderId`, `orderItemId` (**unique**), `custome
 | 3 ✅  | `stores`, `products`, `carts` (entitlements and bookings moved to Phase 4 with orders)                                   |
 | 4 ✅  | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `bookingSlots`, `coupons`, `commissionRules`, `outboxEvents` |
 | 5 ✅  | `payments`, `paymentAttempts`, `downloadGrants`                                                                          |
-| 6     | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
+| 6 ✅  | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
 | 7     | `webhookEvents`, `refunds`, `notifications`                                                                              |
 | 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
 | 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |

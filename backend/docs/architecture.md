@@ -94,7 +94,7 @@ Expiry runs in BullMQ (`jobs/checkout-expiry.job.ts`): a delayed `expire` job pe
 
 ### Payments (Phase 5)
 
-The only interface in the codebase: `PaymentProvider` (`services/providers/payment-provider.ts`). `razorpay.provider.ts` implements it over Razorpay's REST API with `fetch` (no SDK) and turns every reply into common types. Errors are `REJECTED` (the provider said no) or `UNCERTAIN` (timeout, network, 5xx, 429, unknown status), and `UNCERTAIN` is never read as a failure. `createApp({ paymentProvider })` takes a fake in tests; `server.ts` builds one provider for the API and the worker (`null` without keys → `503`).
+The only interface in the codebase: `PaymentProvider` (`services/providers/payment-provider.ts`). `razorpay.provider.ts` implements it over Razorpay's REST API with `fetch` (no SDK) and turns every reply into common types. Errors are `REJECTED` (the provider said no) or `UNCERTAIN` (timeout, network, 5xx, 429, unknown status), and `UNCERTAIN` is never read as a failure. `createApp` takes fakes in tests (Phase 6 made this a list, see below).
 
 `payment.service.ts`:
 
@@ -104,6 +104,16 @@ The only interface in the codebase: `PaymentProvider` (`services/providers/payme
 4. **reconcile**: fetch every payment of the Razorpay order and settle each (successes first). Used by the customer, admins and the expiry worker.
 
 The expiry worker now calls `expireDueCheckout`: if a payment was started it reconciles first, so a customer who paid but whose browser never came back still gets their order. If Razorpay cannot be reached the checkout still expires, which is safe because nothing is captured for a closed checkout and Razorpay releases uncaptured authorisations by itself.
+
+### Payment orchestration (Phase 6)
+
+`PaymentProvider` now has two adapters, `razorpay.provider.ts` and `stripe.provider.ts` (REST over `fetch`, form-encoded, pinned `Stripe-Version`, `Idempotency-Key` on every create/capture/refund). Each declares its **capabilities** (currencies, methods, can it cancel an order, does the browser need a client secret). `createApp({ paymentProviders })` takes a list (fakes in tests; `[]` turns payments off); `server.ts` builds it with `createPaymentProviders(config)` from the keys that are set.
+
+- **Health**: `buildPaymentDeps` wraps every adapter with `withHealthTracking`, which records each call in `paymentProviderConfigs.health` (only `UNCERTAIN` errors count; any success resets). After `PROVIDER_FAILURE_THRESHOLD` failures the provider is skipped for new orders for `PROVIDER_COOLDOWN_SECONDS`.
+- **Routing**: `utils/payment-routing.ts` is a pure function (`routePayment`) over candidates built from the stored config ∩ capabilities ∩ health. It is only used for a payment with no order yet, or inside `switchPaymentProvider`.
+- **Fallback**: `switchPaymentProvider` (see the API spec) never moves a payment unless the old provider has answered and shows nothing in flight; an `UNCERTAIN` answer means "wait", never "try elsewhere".
+- **Idempotency**: `middlewares/idempotency.middleware.ts` + `services/idempotency.service.ts`; stores the first final answer before sending it, frees the key on `5xx`/`409`/`429`.
+- **Recovery**: the checkout-expiry queue also runs a `reconcile-payments` job every 2 minutes (`reconcileStuckPayments`).
 
 ## Repository layout: two independent apps
 

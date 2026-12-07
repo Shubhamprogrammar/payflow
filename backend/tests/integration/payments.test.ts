@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
@@ -10,6 +11,7 @@ import { OutboxEvent } from "../../src/models/outbox-event.model.js";
 import { PaymentAttempt } from "../../src/models/payment-attempt.model.js";
 import { Payment } from "../../src/models/payment.model.js";
 import { Product } from "../../src/models/product.model.js";
+import { buildPaymentDeps } from "../../src/services/payment-provider.service.js";
 import { sweepDueCheckouts } from "../../src/services/payment.service.js";
 import {
   bearer,
@@ -54,9 +56,9 @@ describe("payments with razorpay (integration, fake provider)", () => {
     healthChecks: {},
     storage: files.storage,
     sendEmail: () => Promise.resolve(),
-    paymentProvider: fake.provider,
+    paymentProviders: [fake.provider],
   });
-  const deps = { config, logger: silentLogger, provider: fake.provider };
+  const deps = buildPaymentDeps(config, silentLogger, [fake.provider]);
 
   let seller: Awaited<ReturnType<typeof createSellerAndLogin>>;
   let storeId: string;
@@ -130,7 +132,11 @@ describe("payments with razorpay (integration, fake provider)", () => {
   };
 
   const start = (token: string, checkoutId: string) =>
-    request(app).post("/api/v1/payments").set(bearer(token)).send({ checkoutId });
+    request(app)
+      .post("/api/v1/payments")
+      .set(bearer(token))
+      .set("Idempotency-Key", randomUUID())
+      .send({ checkoutId });
 
   const startOk = async (token: string, checkoutId: string) => {
     const res = await start(token, checkoutId).expect(200);
@@ -152,12 +158,13 @@ describe("payments with razorpay (integration, fake provider)", () => {
       healthChecks: {},
       storage: files.storage,
       sendEmail: () => Promise.resolve(),
-      paymentProvider: null,
+      paymentProviders: [],
     });
     const { user, checkoutId } = await openCheckout();
     const res = await request(offline)
       .post("/api/v1/payments")
       .set(bearer(user.accessToken))
+      .set("Idempotency-Key", randomUUID())
       .send({ checkoutId });
     expect(res.status).toBe(503);
   });

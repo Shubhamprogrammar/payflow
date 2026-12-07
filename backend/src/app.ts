@@ -20,6 +20,7 @@ import { commissionRoutes } from "./routes/commission.routes.js";
 import { couponRoutes } from "./routes/coupon.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
 import { orderRoutes } from "./routes/order.routes.js";
+import { paymentProviderRoutes } from "./routes/payment-provider.routes.js";
 import { paymentRoutes } from "./routes/payment.routes.js";
 import { productRoutes } from "./routes/product.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
@@ -28,8 +29,8 @@ import { uploadRoutes } from "./routes/upload.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
 import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
+import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
 import type { PaymentProvider } from "./services/providers/payment-provider.js";
-import { createRazorpayProvider } from "./services/providers/razorpay.provider.js";
 import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
 
 interface AppOptions {
@@ -47,18 +48,9 @@ interface AppOptions {
   // the job queue in the real server. without it, checkouts still expire
   // (the sweep and reads catch them), tests check what was scheduled.
   scheduleCheckoutExpiry?: (checkoutId: string, expiresAt: Date) => Promise<void>;
-  // tests pass a fake provider; null turns payments off
-  paymentProvider?: PaymentProvider | null;
+  // tests pass fakes; [] turns payments off. default: every provider whose keys are set
+  paymentProviders?: readonly PaymentProvider[];
 }
-
-// razorpay when its keys are set, otherwise no provider (payments answer 503)
-export const createPaymentProvider = (config: AppConfig): PaymentProvider | null =>
-  config.payments.razorpay
-    ? createRazorpayProvider({
-        ...config.payments.razorpay,
-        timeoutMs: config.payments.providerTimeoutMs,
-      })
-    : null;
 
 // builds the express app. it does not connect to anything, server.ts does that,
 // so tests can create the app with fake health checks.
@@ -71,7 +63,7 @@ export const createApp = ({
   sendEmail,
   storage,
   scheduleCheckoutExpiry,
-  paymentProvider,
+  paymentProviders,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -89,11 +81,11 @@ export const createApp = ({
     logger,
     scheduleExpiry: scheduleCheckoutExpiry ?? (() => Promise.resolve()),
   };
-  const paymentDeps = {
+  const paymentDeps = buildPaymentDeps(
     config,
     logger,
-    provider: paymentProvider === undefined ? createPaymentProvider(config) : paymentProvider,
-  };
+    paymentProviders ?? createPaymentProviders(config),
+  );
   const authLimiter = rateLimiter(
     config.auth.rateLimit.windowMs,
     config.auth.rateLimit.max,
@@ -139,6 +131,7 @@ export const createApp = ({
   app.use(`${API_PREFIX}/checkout`, checkoutRoutes(checkoutDeps));
   app.use(`${API_PREFIX}/orders`, orderRoutes(marketplaceDeps));
   app.use(`${API_PREFIX}/payments`, paymentRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/payment-providers`, paymentProviderRoutes(paymentDeps));
   app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
   app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
   app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));

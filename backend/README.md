@@ -81,6 +81,10 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `RUN_WORKERS`                                        | no       | `true`                             | Run BullMQ job workers inside the API process    |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`            | **prod** | –                                  | Both or none; unset → payments answer 503        |
 | `PAYMENT_PROVIDER_TIMEOUT_MS`                        | no       | `10000`                            | 1000–60000; a timeout is "unknown", not "failed" |
+| `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY`       | no       | –                                  | Both or none, same mode; unset → Razorpay only   |
+| `PROVIDER_FAILURE_THRESHOLD`                         | no       | `5`                                | 1–100 timeouts in a row → provider marked down   |
+| `PROVIDER_COOLDOWN_SECONDS`                          | no       | `60`                               | 5–3600, how long a down provider is skipped      |
+| `IDEMPOTENCY_TTL_HOURS`                              | no       | `24`                               | 1–168, how long Idempotency-Keys are kept        |
 
 ## Layout
 
@@ -88,13 +92,13 @@ See [.env.example](.env.example). Every variable is validated at startup.
 src/
   config/        env, constants, logger, MongoDB (db.ts), Redis (redis.ts)
   models/        Mongoose models: users, sellers, catalogue, cart, checkout, orders, holds, coupons, commissions, payments, download grants
-  services/      business logic (providers/: PaymentProvider interface + Razorpay adapter)
+  services/      business logic (providers/: PaymentProvider interface + Razorpay and Stripe adapters)
   controllers/   request handlers
   routes/        Express routers
-  middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), uploads, errors
-  jobs/          BullMQ queues and workers (checkout expiry)
+  middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), idempotency, uploads, errors
+  jobs/          BullMQ queues and workers (checkout expiry, stuck-payment reconcile)
   scripts/       one-off CLI scripts (create-super-admin)
-  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine
+  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing
   types/         API types, Express augmentation
   app.ts         createApp(options): builds the Express app, no I/O
   server.ts      connects MongoDB/Redis, starts the server, graceful shutdown

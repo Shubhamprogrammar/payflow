@@ -30,7 +30,7 @@ describe.skipIf(!redisUrl)("checkout expiry job (bullmq + redis)", () => {
     worker = await startCheckoutExpiryWorker(queue, connections[1], silentLogger, {
       config: testConfig(),
       logger: silentLogger,
-      provider: null,
+      providers: new Map(),
     });
   });
 

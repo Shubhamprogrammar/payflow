@@ -10,6 +10,8 @@ import {
   reconcilePaymentAsAdmin,
   startPayment,
   startPaymentSchema,
+  switchPaymentProvider,
+  switchProviderSchema,
   verifyPayment,
   verifyPaymentSchema,
   type PaymentDeps,
@@ -21,7 +23,16 @@ export const createPaymentController = (deps: PaymentDeps) => {
   // POST /payments: the payment for a checkout + what the browser needs to pay
   const start = async (req: Request, res: Response) => {
     const { body } = validateRequest(req, { body: startPaymentSchema });
-    sendSuccess(res, 200, await startPayment(getAuth(res), body.checkoutId, deps));
+    sendSuccess(res, 200, await startPayment(getAuth(res), body, deps));
+  };
+
+  // POST /payments/mine/:id/switch-provider: pay with another provider instead
+  const switchProvider = async (req: Request, res: Response) => {
+    const { params, body } = validateRequest(req, {
+      params: paymentParamsSchema,
+      body: switchProviderSchema,
+    });
+    sendSuccess(res, 200, await switchPaymentProvider(getAuth(res), params.id, body, deps));
   };
 
   // GET /payments/mine/:id
@@ -64,5 +75,5 @@ export const createPaymentController = (deps: PaymentDeps) => {
     sendSuccess(res, 200, await reconcilePaymentAsAdmin(params.id, deps));
   };
 
-  return { start, mine, verify, reconcileMine, list, getOne, reconcile };
+  return { start, switchProvider, mine, verify, reconcileMine, list, getOne, reconcile };
 };

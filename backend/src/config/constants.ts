@@ -37,6 +37,8 @@ export const PERMISSIONS = [
   // phase 5: payments
   "payments:read-all",
   "payments:reconcile",
+  // phase 6: payment orchestration
+  "payment-providers:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -51,6 +53,7 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "commissions:manage",
   "payments:read-all",
   "payments:reconcile",
+  "payment-providers:manage",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -161,7 +164,7 @@ export const CHECKOUT_LIMITS = {
 
 // ---------- payments (phase 5) ----------
 
-export const PAYMENT_PROVIDERS = ["RAZORPAY"] as const;
+export const PAYMENT_PROVIDERS = ["RAZORPAY", "STRIPE"] as const;
 export type PaymentProviderName = (typeof PAYMENT_PROVIDERS)[number];
 
 // one payment per checkout. allowed moves are in utils/payment-state.ts
@@ -187,6 +190,14 @@ export const PAYMENT_ATTEMPT_STATUSES = [
   "REFUNDED",
 ] as const;
 export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number];
+
+// what the customer wants to pay with (used to pick a provider)
+export const PAYMENT_METHODS = ["CARD", "UPI", "NETBANKING", "WALLET"] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+// a payment can move to another provider; the old provider order is then ABANDONED
+// and anything paid on it is never captured
+export const PROVIDER_ORDER_STATUSES = ["OPEN", "ABANDONED"] as const;
 
 export const PAYMENT_LIMITS = {
   // razorpay's smallest payment is 1.00

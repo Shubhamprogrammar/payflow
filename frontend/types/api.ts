@@ -450,7 +450,10 @@ export interface CommissionRule {
   readonly updatedAt: string;
 }
 
-// ---------- payments (phase 5) ----------
+// ---------- payments (phases 5 and 6) ----------
+
+export type PaymentProviderName = "RAZORPAY" | "STRIPE";
+export type PaymentMethod = "CARD" | "UPI" | "NETBANKING" | "WALLET";
 
 export type PaymentStatus =
   | "CREATED"
@@ -465,7 +468,7 @@ export type PaymentStatus =
 export interface Payment {
   readonly id: string;
   readonly checkoutId: string;
-  readonly provider: "RAZORPAY";
+  readonly provider: PaymentProviderName;
   readonly status: PaymentStatus;
   readonly amountPaise: number;
   readonly currency: string;
@@ -479,27 +482,43 @@ export interface Payment {
   readonly createdAt: string;
 }
 
-// POST /payments: open Razorpay Checkout with these
-// (key, order_id = orderId, amount = amountPaise, currency, timeout = timeoutSeconds)
+// POST /payments and POST /payments/mine/:id/switch-provider
+// (both need an Idempotency-Key header; reuse the same key when retrying)
+export interface StartPaymentRequest {
+  readonly checkoutId: string;
+  readonly method?: PaymentMethod;
+  // ISO alpha-2; defaults to the shipping country
+  readonly country?: string;
+}
+export type SwitchProviderRequest = Omit<StartPaymentRequest, "checkoutId">;
+
+// RAZORPAY: open Razorpay Checkout with key, order_id = orderId, amount = amountPaise,
+//           currency, timeout = timeoutSeconds.
+// STRIPE:   Stripe.js with key (publishable) and clientSecret (confirm the PaymentIntent).
 export interface StartPaymentResponse {
   readonly payment: Payment;
   readonly providerCheckout: {
-    readonly provider: "RAZORPAY";
+    readonly provider: PaymentProviderName;
     readonly key: string;
     readonly orderId: string;
+    // stripe only; never store it
+    readonly clientSecret: string | null;
     readonly amountPaise: number;
     readonly currency: string;
     readonly timeoutSeconds: number;
   };
 }
 
-// POST /payments/mine/:id/verify, from Razorpay's success handler
-// (razorpay_order_id, razorpay_payment_id, razorpay_signature)
-export interface VerifyPaymentRequest {
-  readonly providerOrderId: string;
-  readonly providerPaymentId: string;
-  readonly signature: string;
-}
+// POST /payments/mine/:id/verify
+// razorpay: razorpay_order_id, razorpay_payment_id, razorpay_signature
+// stripe:   only the PaymentIntent id (the server asks stripe what happened)
+export type VerifyPaymentRequest =
+  | {
+      readonly providerOrderId: string;
+      readonly providerPaymentId: string;
+      readonly signature: string;
+    }
+  | { readonly providerOrderId: string };
 
 export type PaymentAttemptStatus = "CREATED" | "AUTHORIZED" | "CAPTURED" | "FAILED" | "REFUNDED";
 
@@ -508,9 +527,18 @@ export interface AdminPayment extends Payment {
   readonly userId: string;
   readonly capturedProviderPaymentId: string | null;
   readonly lastReconciledAt: string | null;
+  readonly providerOrders: readonly {
+    readonly provider: PaymentProviderName;
+    readonly orderId: string;
+    readonly status: "OPEN" | "ABANDONED";
+    readonly createdAt: string;
+    readonly abandonedAt: string | null;
+  }[];
   readonly attempts: readonly {
     readonly id: string;
+    readonly provider: PaymentProviderName;
     readonly providerPaymentId: string;
+    readonly providerOrderId: string | null;
     readonly status: PaymentAttemptStatus;
     readonly amountPaise: number;
     readonly currency: string;
@@ -521,6 +549,44 @@ export interface AdminPayment extends Payment {
     readonly refundRequired: boolean;
     readonly lastSyncedAt: string;
     readonly createdAt: string;
+  }[];
+}
+
+// GET /payment-providers (admin)
+export interface PaymentProviderConfig {
+  readonly provider: PaymentProviderName;
+  readonly configured: boolean;
+  readonly mode: "TEST" | "LIVE" | null;
+  readonly enabled: boolean;
+  readonly priority: number;
+  readonly currencies: readonly string[];
+  readonly countries: readonly string[];
+  readonly methods: readonly PaymentMethod[];
+  readonly capabilities: {
+    readonly currencies: readonly string[];
+    readonly methods: readonly PaymentMethod[];
+    readonly cancelOrder: boolean;
+    readonly clientSecret: boolean;
+  };
+  readonly health: {
+    readonly status: "HEALTHY" | "DEGRADED" | "DOWN";
+    readonly consecutiveFailures: number;
+    readonly lastFailureAt: string | null;
+    readonly lastSuccessAt: string | null;
+    readonly lastError: string | null;
+    readonly openedUntil: string | null;
+  };
+  readonly updatedAt: string;
+}
+
+// GET /payment-providers/routing-preview
+export interface RoutingPreview {
+  readonly chosen: PaymentProviderName | null;
+  readonly eligible: readonly PaymentProviderName[];
+  readonly skipped: readonly {
+    readonly name: PaymentProviderName;
+    readonly reason:
+      "NOT_CONFIGURED" | "DISABLED" | "EXCLUDED" | "CURRENCY" | "COUNTRY" | "METHOD" | "UNHEALTHY";
   }[];
 }
 

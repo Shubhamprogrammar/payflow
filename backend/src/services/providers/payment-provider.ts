@@ -1,8 +1,19 @@
-import type { CurrencyCode, PaymentProviderName } from "../../config/constants.js";
+import type { CurrencyCode, PaymentMethod, PaymentProviderName } from "../../config/constants.js";
 
 // the one place with an interface: payment logic talks to this, never to a
-// provider's api directly, so a second provider (stripe, phase 6) is a new
-// adapter and not a rewrite. adapters turn provider replies into these types.
+// provider's api directly. each adapter (razorpay, stripe) turns its provider's
+// replies into these types and keeps its own urls, signatures and errors.
+
+// what a provider can do at all. admins can narrow it (payment-provider configs),
+// never widen it.
+export interface ProviderCapabilities {
+  currencies: readonly CurrencyCode[];
+  methods: readonly PaymentMethod[];
+  // the provider can close an order so nothing more can be paid on it
+  cancelOrder: boolean;
+  // the browser needs a secret from the order to pay (stripe's client_secret)
+  clientSecret: boolean;
+}
 
 export interface CreateProviderOrderInput {
   amountPaise: number;
@@ -12,13 +23,17 @@ export interface CreateProviderOrderInput {
   notes: Record<string, string>;
   // after this many minutes an uncaptured authorisation is released by the provider
   captureWithinMinutes: number;
+  // sent to providers that support it, so a retried call cannot create two orders
+  idempotencyKey: string;
 }
 
 export interface ProviderOrder {
   id: string;
   amountPaise: number;
   currency: string;
-  status: "CREATED" | "ATTEMPTED" | "PAID";
+  status: "CREATED" | "ATTEMPTED" | "PAID" | "CANCELLED";
+  // only for providers with capabilities.clientSecret; never stored or logged
+  clientSecret: string | null;
 }
 
 export interface ProviderPayment {
@@ -45,6 +60,7 @@ export interface CreateRefundInput {
   amountPaise: number;
   receipt: string;
   notes: Record<string, string>;
+  idempotencyKey: string;
 }
 
 export interface ProviderRefund {
@@ -58,19 +74,26 @@ export interface PaymentProvider {
   name: PaymentProviderName;
   // safe to send to the browser (it opens the provider's checkout with it)
   publicKey: string;
-  createOrder(input: CreateProviderOrderInput): Promise<ProviderOrder>;
-  fetchPayment(paymentId: string): Promise<ProviderPayment>;
+  capabilities: ProviderCapabilities;
+  createOrder: (input: CreateProviderOrderInput) => Promise<ProviderOrder>;
+  fetchOrder: (orderId: string) => Promise<ProviderOrder>;
+  // closes the order so nothing more can be paid on it.
+  // false when the provider has no such call (see capabilities.cancelOrder).
+  cancelOrder: (orderId: string) => Promise<boolean>;
+  fetchPayment: (paymentId: string) => Promise<ProviderPayment>;
   // every try made against one order (used to reconcile)
-  fetchOrderPayments(orderId: string): Promise<ProviderPayment[]>;
-  capturePayment(
+  fetchOrderPayments: (orderId: string) => Promise<ProviderPayment[]>;
+  capturePayment: (
     paymentId: string,
     amountPaise: number,
     currency: string,
-  ): Promise<ProviderPayment>;
-  // checks the signature the browser sent; true only if the provider made it
-  verifyPayment(input: VerifyPaymentInput): Promise<boolean>;
-  createRefund(input: CreateRefundInput): Promise<ProviderRefund>;
-  fetchRefund(refundId: string): Promise<ProviderRefund>;
+  ) => Promise<ProviderPayment>;
+  // checks a signature the browser sent; true only if the provider made it.
+  // providers without browser signatures (stripe) always answer false, and the
+  // payment is then confirmed only by asking the provider.
+  verifyPayment: (input: VerifyPaymentInput) => Promise<boolean>;
+  createRefund: (input: CreateRefundInput) => Promise<ProviderRefund>;
+  fetchRefund: (refundId: string) => Promise<ProviderRefund>;
 }
 
 // REJECTED:  the provider answered and said no. safe to treat as "did not happen".
@@ -82,7 +105,7 @@ export interface ProviderError extends Error {
   isProviderError: true;
   kind: ProviderErrorKind;
   provider: PaymentProviderName;
-  // the provider's own code, e.g. BAD_REQUEST_ERROR
+  // the provider's own code, e.g. BAD_REQUEST_ERROR or card_declined
   providerCode: string | null;
 }
 

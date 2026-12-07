@@ -2,6 +2,57 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 6: Payment orchestration ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Provider interface** extended: `capabilities` (currencies, methods, can cancel an order, needs a client secret), `fetchOrder`, `cancelOrder`, and an `idempotencyKey` on order and refund creation. Still the only interface in the codebase.
+- **Stripe adapter** (`stripe.provider.ts`): REST over `fetch`, form-encoded, pinned `Stripe-Version`, `Idempotency-Key` on create, capture and refund. PaymentIntent = provider order (manual capture), Charge = provider try. No browser signature: the outcome is always read from Stripe. Field names and the API version were taken from the official `stripe` npm package (the docs site was not reachable from the build machine).
+- **Gateway routing** (`utils/payment-routing.ts`, pure): by currency, country, method, admin enablement, priority, configured keys, capabilities and health, with a stable reason for every provider skipped. Admin settings in `paymentProviderConfigs`, behind `/payment-providers` (list, update, routing preview, reset health; audited).
+- **Provider health**: a circuit breaker shared through MongoDB. Only "no answer" errors count; `PROVIDER_FAILURE_THRESHOLD` in a row takes a provider out of routing for `PROVIDER_COOLDOWN_SECONDS`; any success restores it.
+- **Idempotency**: `Idempotency-Key` required on `POST /payments` and `POST /payments/mine/:id/switch-provider`, optional on `POST /checkout`. Atomic reservation (unique index), request hash, `422 IDEMPOTENCY_CONFLICT`, `409` while the first request runs, replay of the stored answer (`Idempotent-Replayed: true`), TTL cleanup, takeover after 60 s. Nothing is kept in memory.
+- **Retries and failure recovery**: a payment with no order is re-routed on the next start, so it avoids a provider that is down. A payment with an order moves only through `switch-provider`, which needs a clear answer from the old provider (an uncertain one gives `409`), settles every try, refuses while one is in flight, cancels the old order where possible (Stripe), then swaps in one transaction (`payment.provider_switched` outbox event). Money arriving on an abandoned order is never captured, and money the provider captured anyway is flagged for refund. A new worker job reconciles payments stuck in `AUTHORIZED` every 2 minutes; expiry cancels the provider order where it can.
+- **Config**: `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` (both or none, same mode), `PROVIDER_FAILURE_THRESHOLD`, `PROVIDER_COOLDOWN_SECONDS`, `IDEMPOTENCY_TTL_HOURS`. Permission `payment-providers:manage` (admins).
+- **Docs**: API spec (idempotency, payments, gateway routing, `/payment-providers`, headers, permissions), database design (2 new collections, `providerOrders`), security (Phase 6 controls and trade-offs), architecture, deployment, README, `.env.example`, `docker-compose.yml`. Frontend `types/api.ts` updated.
+
+### Files
+
+- Created: `src/services/providers/stripe.provider.ts`, `src/services/{payment-provider,idempotency}.service.ts`, `src/models/{payment-provider-config,idempotency-record}.model.ts`, `src/middlewares/idempotency.middleware.ts`, `src/controllers/payment-provider.controller.ts`, `src/routes/payment-provider.routes.ts`, `src/utils/payment-routing.ts`, `tests/unit/payment-orchestration.test.ts`, `tests/integration/payment-orchestration.test.ts`.
+- Modified: `src/app.ts`, `src/server.ts`, `src/config/{constants,env,logger}.ts`, `src/models/payment.model.ts`, `src/services/payment.service.ts`, `src/services/providers/{payment-provider,razorpay.provider}.ts`, `src/controllers/payment.controller.ts`, `src/routes/{payment,checkout}.routes.ts`, `src/jobs/checkout-expiry.job.ts`, `tests/helpers/payment-provider.ts` (fake Razorpay or Stripe), `tests/unit/payments.test.ts`, `tests/integration/{payments,checkout-expiry-job}.test.ts`, `tests/sandbox/razorpay.sandbox.test.ts`, docs, `.env.example`, `docker-compose.yml`, README, `frontend/types/api.ts`.
+
+### Tests executed (2026-12-07)
+
+| Check                                                   | Result                                                                                          |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                                                           |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`        | ✅ 298 passed, 3 skipped (sandbox, no Razorpay test keys), 22 files                             |
+| Both payment integration files run 3 times              | ✅ 39 / 39 each time                                                                            |
+| Frontend `tsc --noEmit` and `eslint types/api.ts`       | ✅                                                                                              |
+| Built server against Compose MongoDB/Redis (port 4100)  | ✅ ready, workers in-process, `/payment-providers` mounted (`401` without auth), clean shutdown |
+
+New tests (36): 13 unit and 23 integration, using a fake Razorpay and a fake Stripe.
+
+- **Unit**:
+  - routing rules, including priority, ties, every skip reason and countries
+  - Stripe adapter: form body, headers, intent and charge mapping, the capture flow, cancelling an already-cancelled intent, no signature, and REJECTED vs UNCERTAIN for 402, 404, 409, 429, 5xx, a timeout and an unknown status
+  - hashing that does not depend on key order
+  - health tracking
+  - Stripe config rules and permissions
+- **Integration**:
+  - routing: INR → Razorpay, USD → Stripe with a client secret, admin disable, method and country, and a `503` with the reasons
+  - Stripe end to end
+  - idempotency: missing key, duplicate request replay, same key with a different payload → `422`, 4 concurrent requests with the same key → one execution, key freed after a `503`, and a `POST /checkout` replay
+  - circuit breaker: down after 2 timeouts → routed to Stripe → admin reset; clear refusals do not count
+  - **gateway fallback after an uncertain outcome**: switch refused while the old provider is down or a try is in flight; a payment that went through is captured instead; switch after a failed try; late money on an abandoned order is not captured or is flagged for refund; the Stripe order is cancelled when switching away from it; `503` when no other provider fits
+  - a lost capture reply finished by `reconcileStuckPayments`
+  - the admin API: `403` for non-admins, capability limits, validation and routing preview
+
+### Known issues / next
+
+- No Stripe sandbox test yet (it would need `STRIPE_TEST_SECRET_KEY`); the adapter was tested against a fake `fetch` built from the official package's types.
+- Refunds and webhooks (Razorpay and Stripe) are Phase 7. Until then, payments flagged `refundRequired` must be refunded from the provider dashboard.
+- The frontend does not load Stripe.js yet; the API returns everything it needs (`key`, `clientSecret`).
+
 ## Phase 5: Razorpay ✅ (2026-12-07)
 
 ### Completed tasks

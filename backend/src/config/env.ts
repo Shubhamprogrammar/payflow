@@ -114,6 +114,22 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().min(8).optional(),
   // how long we wait for the provider; a timeout is "unknown", never "failed"
   PAYMENT_PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+
+  // payments (stripe, phase 6). optional: without them only razorpay is used.
+  STRIPE_SECRET_KEY: z
+    .string()
+    .regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/, "STRIPE_SECRET_KEY must look like sk_test_...")
+    .optional(),
+  STRIPE_PUBLISHABLE_KEY: z
+    .string()
+    .regex(/^pk_(test|live)_[A-Za-z0-9]+$/, "STRIPE_PUBLISHABLE_KEY must look like pk_test_...")
+    .optional(),
+  // provider health: after this many "no answer" calls in a row a provider gets no
+  // new payments for the cooldown (a circuit breaker)
+  PROVIDER_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(100).default(5),
+  PROVIDER_COOLDOWN_SECONDS: z.coerce.number().int().min(5).max(3_600).default(60),
+  // how long an Idempotency-Key and its stored response are kept
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
 
 // reads env variables, checks them and returns one config object
@@ -157,6 +173,18 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
   }
   if (Boolean(env.RAZORPAY_KEY_ID) !== Boolean(env.RAZORPAY_KEY_SECRET)) {
     problems.push("  - RAZORPAY_*: set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or neither");
+  }
+  if (Boolean(env.STRIPE_SECRET_KEY) !== Boolean(env.STRIPE_PUBLISHABLE_KEY)) {
+    problems.push(
+      "  - STRIPE_*: set both STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY, or neither",
+    );
+  }
+  if (
+    env.STRIPE_SECRET_KEY &&
+    env.STRIPE_PUBLISHABLE_KEY &&
+    env.STRIPE_SECRET_KEY.includes("_test_") !== env.STRIPE_PUBLISHABLE_KEY.includes("_test_")
+  ) {
+    problems.push("  - STRIPE_*: the secret and publishable keys must both be test or both live");
   }
   if (isProduction && !env.RAZORPAY_KEY_ID) {
     problems.push("  - RAZORPAY_KEY_ID: is required in production (nobody could pay)");
@@ -242,8 +270,17 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
         env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET
           ? { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }
           : undefined,
+      stripe:
+        env.STRIPE_SECRET_KEY && env.STRIPE_PUBLISHABLE_KEY
+          ? { secretKey: env.STRIPE_SECRET_KEY, publishableKey: env.STRIPE_PUBLISHABLE_KEY }
+          : undefined,
       providerTimeoutMs: env.PAYMENT_PROVIDER_TIMEOUT_MS,
+      health: {
+        failureThreshold: env.PROVIDER_FAILURE_THRESHOLD,
+        cooldownSeconds: env.PROVIDER_COOLDOWN_SECONDS,
+      },
     },
+    idempotency: { ttlHours: env.IDEMPOTENCY_TTL_HOURS },
   };
 };
 

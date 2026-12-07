@@ -34,7 +34,12 @@ describe("payment state machine", () => {
 
 describe("payment config and permissions", () => {
   it("needs both razorpay keys, and requires them in production", () => {
-    expect(testConfig().payments).toEqual({ razorpay: undefined, providerTimeoutMs: 10_000 });
+    expect(testConfig().payments).toEqual({
+      razorpay: undefined,
+      stripe: undefined,
+      providerTimeoutMs: 10_000,
+      health: { failureThreshold: 5, cooldownSeconds: 60 },
+    });
     expect(
       testConfig({ RAZORPAY_KEY_ID: "rzp_test_abc123", RAZORPAY_KEY_SECRET: "secret-123" }).payments
         .razorpay,
@@ -107,12 +112,15 @@ describe("razorpay adapter", () => {
       receipt: "pay-record-1",
       notes: { checkoutId: "c1" },
       captureWithinMinutes: 30,
+      idempotencyKey: "test-key-1",
     });
     expect(order).toEqual({
       id: "order_1",
       amountPaise: 240_000,
       currency: "INR",
       status: "CREATED",
+      // razorpay's browser checkout needs only the order id
+      clientSecret: null,
     });
     expect(calls[0]?.url).toBe("https://razorpay.test/v1/orders");
     expect(calls[0]?.headers.authorization).toBe(
@@ -209,6 +217,7 @@ describe("razorpay adapter", () => {
         amountPaise: 1_000,
         receipt: "r1",
         notes: {},
+        idempotencyKey: "refund-1",
       }),
     ).toEqual({ id: "rfnd_1", paymentId: "pay_1", amountPaise: 1_000, status: "PROCESSED" });
     expect(calls[0]?.url).toBe("https://razorpay.test/v1/payments/pay_1/refund");

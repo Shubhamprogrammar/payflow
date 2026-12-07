@@ -2,6 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   createProviderError,
   type PaymentProvider,
+  type ProviderCapabilities,
+  type ProviderOrder,
   type ProviderPayment,
   type ProviderRefund,
 } from "./payment-provider.js";
@@ -43,6 +45,24 @@ interface RazorpayRefundBody {
   amount: number;
   status: string;
 }
+
+// rupees only here: international payments need extra approval from razorpay
+export const RAZORPAY_CAPABILITIES: ProviderCapabilities = {
+  currencies: ["INR"],
+  methods: ["CARD", "UPI", "NETBANKING", "WALLET"],
+  // razorpay orders cannot be closed; an abandoned order is safe because we
+  // never capture on it (manual capture)
+  cancelOrder: false,
+  clientSecret: false,
+};
+
+const toOrder = (order: RazorpayOrderBody): ProviderOrder => ({
+  id: order.id,
+  amountPaise: order.amount,
+  currency: order.currency,
+  status: order.status === "paid" ? "PAID" : order.status === "attempted" ? "ATTEMPTED" : "CREATED",
+  clientSecret: null,
+});
 
 const PAYMENT_STATUS: Record<string, ProviderPayment["status"]> = {
   created: "CREATED",
@@ -128,31 +148,33 @@ export const createRazorpayProvider = ({
   return {
     name: "RAZORPAY",
     publicKey: keyId,
+    capabilities: RAZORPAY_CAPABILITIES,
 
-    createOrder: async (input) => {
-      const order = await call<RazorpayOrderBody>("POST", "/orders", {
-        amount: input.amountPaise,
-        currency: input.currency,
-        receipt: input.receipt,
-        notes: input.notes,
-        // we capture ourselves, only while the checkout still holds the stock.
-        // an authorisation we never capture is released by razorpay.
-        payment: {
-          capture: "manual",
-          capture_options: {
-            manual_expiry_period: input.captureWithinMinutes,
-            refund_speed: "optimum",
+    // razorpay has no idempotency header; a duplicate order is harmless because
+    // nobody can pay an order they were never shown
+    createOrder: async (input) =>
+      toOrder(
+        await call<RazorpayOrderBody>("POST", "/orders", {
+          amount: input.amountPaise,
+          currency: input.currency,
+          receipt: input.receipt,
+          notes: input.notes,
+          // we capture ourselves, only while the checkout still holds the stock.
+          // an authorisation we never capture is released by razorpay.
+          payment: {
+            capture: "manual",
+            capture_options: {
+              manual_expiry_period: input.captureWithinMinutes,
+              refund_speed: "optimum",
+            },
           },
-        },
-      });
-      return {
-        id: order.id,
-        amountPaise: order.amount,
-        currency: order.currency,
-        status:
-          order.status === "paid" ? "PAID" : order.status === "attempted" ? "ATTEMPTED" : "CREATED",
-      };
-    },
+        }),
+      ),
+
+    fetchOrder: async (orderId) =>
+      toOrder(await call<RazorpayOrderBody>("GET", `/orders/${encodeURIComponent(orderId)}`)),
+
+    cancelOrder: () => Promise.resolve(false),
 
     fetchPayment: async (paymentId) =>
       toPayment(
