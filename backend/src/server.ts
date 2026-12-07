@@ -14,9 +14,12 @@ import {
   scheduleCheckoutExpiry,
   startCheckoutExpiryWorker,
 } from "./jobs/checkout-expiry.job.js";
+import { createLedgerQueue, startLedgerWorker } from "./jobs/ledger.job.js";
 import { createRefundQueue, startRefundWorker } from "./jobs/refund.job.js";
+import { createSettlementQueue, startSettlementWorker } from "./jobs/settlement.job.js";
 import { createWebhookQueue, enqueueWebhook, startWebhookWorker } from "./jobs/webhook.job.js";
 import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
+import { createPayoutSimulator } from "./services/payout-simulator.js";
 
 const startServer = async () => {
   const config = loadConfig(process.env);
@@ -38,6 +41,9 @@ const startServer = async () => {
   const checkoutExpiryQueue = createCheckoutExpiryQueue(queueConnection);
   const webhookQueue = createWebhookQueue(queueConnection);
   const refundQueue = createRefundQueue(queueConnection);
+  const ledgerQueue = createLedgerQueue(queueConnection);
+  const settlementQueue = createSettlementQueue(queueConnection);
+  const payoutSimulator = createPayoutSimulator(config);
   // RUN_WORKERS=false when the workers run in a separate process
   const workerConnection = config.jobs.runWorkers
     ? createQueueConnection(config.redis.url, "payflow-worker")
@@ -53,6 +59,11 @@ const startServer = async () => {
         ),
         await startWebhookWorker(webhookQueue, workerConnection, logger, workerPaymentDeps),
         await startRefundWorker(refundQueue, workerConnection, logger, workerPaymentDeps),
+        await startLedgerWorker(ledgerQueue, workerConnection, logger),
+        await startSettlementWorker(settlementQueue, workerConnection, logger, {
+          ...workerPaymentDeps,
+          simulator: payoutSimulator,
+        }),
       ]
     : [];
   if (workers.length > 0) logger.info("Background workers started in this process");
@@ -68,6 +79,7 @@ const startServer = async () => {
     scheduleCheckoutExpiry: scheduleCheckoutExpiry(checkoutExpiryQueue),
     paymentProviders,
     enqueueWebhook: enqueueWebhook(webhookQueue),
+    payoutSimulator,
     healthChecks: {
       mongodb: checkMongoHealth,
       redis: () => checkRedisHealth(redis),
@@ -120,7 +132,14 @@ const startServer = async () => {
       ["workers", () => Promise.all(workers.map((w) => w.close()))],
       [
         "queues",
-        () => Promise.all([checkoutExpiryQueue.close(), webhookQueue.close(), refundQueue.close()]),
+        () =>
+          Promise.all([
+            checkoutExpiryQueue.close(),
+            webhookQueue.close(),
+            refundQueue.close(),
+            ledgerQueue.close(),
+            settlementQueue.close(),
+          ]),
       ],
       ["queue redis", () => Promise.all([queueConnection.quit(), workerConnection?.quit()])],
       ["redis", () => redis.quit()],

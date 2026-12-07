@@ -501,7 +501,13 @@ const flagRefund = async (
   await outbox(
     "payment.refund_required",
     payment._id.toString(),
-    { providerPaymentId: pp.id, amountPaise: pp.amountPaise, currency: pp.currency, reason },
+    {
+      providerPaymentId: pp.id,
+      amountPaise: pp.amountPaise,
+      currency: pp.currency,
+      feePaise: pp.feePaise,
+      reason,
+    },
     session,
   );
 };
@@ -651,6 +657,8 @@ const fulfil = async (payment: PaymentDocument, pp: ProviderPayment): Promise<Ou
         providerPaymentId: pp.id,
         amountPaise: pp.amountPaise,
         currency: pp.currency,
+        // the ledger books it as the platform's expense (null = not known yet)
+        feePaise: pp.feePaise,
       },
       session,
     );

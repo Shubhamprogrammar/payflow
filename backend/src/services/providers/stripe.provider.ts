@@ -6,6 +6,7 @@ import {
   type ProviderOrder,
   type ProviderPayment,
   type ProviderRefund,
+  type ProviderSettlementItem,
   type WebhookInput,
   type WebhookParseResult,
 } from "./payment-provider.js";
@@ -37,6 +38,8 @@ export const STRIPE_CAPABILITIES: ProviderCapabilities = {
   methods: ["CARD"],
   cancelOrder: true,
   clientSecret: true,
+  // stripe connect payouts are not built; stripe sellers are paid by the simulator
+  transfers: false,
 };
 
 interface StripeIntentBody {
@@ -58,6 +61,8 @@ interface StripeChargeBody {
   failure_code: string | null;
   failure_message: string | null;
   payment_method_details?: { type?: string } | null;
+  // expanded when we ask for it; the fee is in the settlement currency
+  balance_transaction?: string | { fee: number; currency: string } | null;
   created: number;
 }
 
@@ -114,6 +119,14 @@ const toOrder = (intent: StripeIntentBody): ProviderOrder => {
   };
 };
 
+// only a fee in the charge's own currency can go in the ledger as is; a fee taken
+// in another settlement currency is left to settlement reconciliation (phase 9)
+const chargeFee = (charge: StripeChargeBody) => {
+  const bt = charge.balance_transaction;
+  if (!bt || typeof bt === "string") return null;
+  return bt.currency.toUpperCase() === charge.currency.toUpperCase() ? bt.fee : null;
+};
+
 const toPayment = (charge: StripeChargeBody): ProviderPayment => {
   let status: ProviderPayment["status"];
   if (charge.status === "failed") status = "FAILED";
@@ -135,9 +148,45 @@ const toPayment = (charge: StripeChargeBody): ProviderPayment => {
     method: charge.payment_method_details?.type ?? null,
     errorCode: charge.failure_code,
     errorDescription: charge.failure_message,
+    feePaise: chargeFee(charge),
     createdAt: new Date(charge.created * 1000),
   };
 };
+
+// one line of /balance_transactions
+interface StripeBalanceTransactionBody {
+  id: string;
+  type: string;
+  amount: number;
+  fee: number;
+  currency: string;
+  status: string;
+  source: string | null;
+  created: number;
+}
+
+const BALANCE_TYPES: Record<string, ProviderSettlementItem["type"]> = {
+  charge: "PAYMENT",
+  payment: "PAYMENT",
+  refund: "REFUND",
+  payment_refund: "REFUND",
+};
+
+// "available" money is settled into our stripe balance; payouts to our bank are
+// not tied to single charges, so there is no settlement id per line
+const toSettlementItem = (tx: StripeBalanceTransactionBody): ProviderSettlementItem => ({
+  type: BALANCE_TYPES[tx.type] ?? "OTHER",
+  entityId: tx.source ?? tx.id,
+  amountPaise: Math.abs(tx.amount),
+  feePaise: tx.fee,
+  currency: tx.currency.toUpperCase(),
+  settled: tx.status === "available",
+  settlementId: null,
+  createdAt: new Date(tx.created * 1000),
+});
+
+// a guard so a provider bug cannot keep us paging forever
+const MAX_PAGES = 50;
 
 const toRefund = (refund: StripeRefundBody): ProviderRefund => {
   let status: ProviderRefund["status"] = "PENDING";
@@ -280,8 +329,14 @@ export const createStripeProvider = ({
     throw createProviderError("STRIPE", unsure ? "UNCERTAIN" : "REJECTED", message, code);
   };
 
+  const noTransfers = () =>
+    createProviderError("STRIPE", "REJECTED", "Stripe transfers are not supported here");
+
   const fetchCharge = async (chargeId: string) =>
-    call<StripeChargeBody>("GET", `/charges/${encodeURIComponent(chargeId)}`);
+    call<StripeChargeBody>(
+      "GET",
+      `/charges/${encodeURIComponent(chargeId)}?expand%5B%5D=balance_transaction`,
+    );
 
   return {
     name: "STRIPE",
@@ -332,7 +387,8 @@ export const createStripeProvider = ({
     fetchOrderPayments: async (orderId) => {
       const list = await call<{ data: StripeChargeBody[] }>(
         "GET",
-        `/charges?payment_intent=${encodeURIComponent(orderId)}&limit=100`,
+        `/charges?payment_intent=${encodeURIComponent(orderId)}&limit=100` +
+          "&expand%5B%5D=data.balance_transaction",
       );
       return list.data.map(toPayment);
     },
@@ -380,5 +436,28 @@ export const createStripeProvider = ({
     },
 
     parseWebhook: (input) => parseStripeWebhook(input, webhookSecret),
+
+    createTransfer: () => Promise.reject(noTransfers()),
+    fetchTransfer: () => Promise.reject(noTransfers()),
+    listTransfers: () => Promise.reject(noTransfers()),
+
+    fetchSettlementItems: async (from, to) => {
+      const items: ProviderSettlementItem[] = [];
+      const range =
+        `created%5Bgte%5D=${Math.floor(from.getTime() / 1000)}` +
+        `&created%5Blt%5D=${Math.floor(to.getTime() / 1000)}`;
+      let after: string | null = null;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const list: { data: StripeBalanceTransactionBody[]; has_more: boolean } = await call(
+          "GET",
+          `/balance_transactions?${range}&limit=100${after ? `&starting_after=${after}` : ""}`,
+        );
+        items.push(...list.data.map(toSettlementItem));
+        const last = list.data.at(-1);
+        if (!list.has_more || !last) break;
+        after = last.id;
+      }
+      return items;
+    },
   };
 };

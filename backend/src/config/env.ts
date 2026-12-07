@@ -140,6 +140,20 @@ const envSchema = z.object({
     .optional(),
   // customers can ask for a refund this many days after paying (admins any time)
   REFUND_WINDOW_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+
+  // settlements (phase 9). earnings become payable once the refund window has passed.
+  // SIMULATOR pays nobody for real; RAZORPAY_ROUTE needs route enabled on the
+  // account and a linked account id per seller.
+  SETTLEMENT_PROVIDER: z.enum(["SIMULATOR", "RAZORPAY_ROUTE"]).default("SIMULATOR"),
+  // sellers with less available roll over to the next batch (paise; 50000 = 500.00)
+  SETTLEMENT_MIN_PAYOUT_PAISE: z.coerce.number().int().min(100).max(100_000_000).default(50_000),
+  // cron, in SETTLEMENT_TIMEZONE. default: every monday 06:00
+  SETTLEMENT_SCHEDULE: z.string().trim().min(9).max(100).default("0 6 * * 1"),
+  SETTLEMENT_TIMEZONE: z.string().trim().min(1).max(64).default("Asia/Kolkata"),
+  // the simulator marks a processed transfer settled after this long
+  SETTLEMENT_SIMULATOR_SETTLE_SECONDS: z.coerce.number().int().min(0).max(604_800).default(60),
+  // reconciliation of the previous day. default: every day 02:30
+  RECONCILIATION_SCHEDULE: z.string().trim().min(9).max(100).default("30 2 * * *"),
 });
 
 // reads env variables, checks them and returns one config object
@@ -198,6 +212,9 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
   }
   if (isProduction && !env.RAZORPAY_KEY_ID) {
     problems.push("  - RAZORPAY_KEY_ID: is required in production (nobody could pay)");
+  }
+  if (env.SETTLEMENT_PROVIDER === "RAZORPAY_ROUTE" && !env.RAZORPAY_KEY_ID) {
+    problems.push("  - SETTLEMENT_PROVIDER: RAZORPAY_ROUTE needs the Razorpay keys");
   }
   if (env.REFRESH_COOKIE_SAME_SITE === "none" && !cookieSecure) {
     problems.push("  - REFRESH_COOKIE_SECURE: must be true when REFRESH_COOKIE_SAME_SITE=none");
@@ -296,6 +313,16 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
     },
     idempotency: { ttlHours: env.IDEMPOTENCY_TTL_HOURS },
     refunds: { windowDays: env.REFUND_WINDOW_DAYS },
+    settlements: {
+      rail: env.SETTLEMENT_PROVIDER,
+      minPayoutPaise: env.SETTLEMENT_MIN_PAYOUT_PAISE,
+      schedule: env.SETTLEMENT_SCHEDULE,
+      timezone: env.SETTLEMENT_TIMEZONE,
+      simulatorSettleSeconds: env.SETTLEMENT_SIMULATOR_SETTLE_SECONDS,
+      // earnings are held while a customer can still ask for a refund
+      holdDays: env.REFUND_WINDOW_DAYS,
+    },
+    reconciliation: { schedule: env.RECONCILIATION_SCHEDULE },
   };
 };
 

@@ -118,10 +118,13 @@ describe("refunds (integration, fake razorpay)", () => {
     expect(approved.body.data).toMatchObject({ status: "SUCCEEDED" });
     const split = approved.body.data as {
       commissionReversalPaise: number;
+      taxReversalPaise: number;
       sellerAdjustmentPaise: number;
     };
     expect(split.commissionReversalPaise).toBeGreaterThan(0);
-    expect(split.commissionReversalPaise + split.sellerAdjustmentPaise).toBe(part);
+    expect(
+      split.commissionReversalPaise + split.taxReversalPaise + split.sellerAdjustmentPaise,
+    ).toBe(part);
 
     let order = await Order.findById(orderId);
     expect(order).toMatchObject({
@@ -161,6 +164,7 @@ describe("refunds (integration, fake razorpay)", () => {
     expect(refunds.reduce((s, r) => s + (r.commissionReversalPaise ?? 0), 0)).toBe(
       order?.totals.commissionPaise,
     );
+    expect(refunds.reduce((s, r) => s + (r.taxReversalPaise ?? 0), 0)).toBe(order?.totals.taxPaise);
     expect(
       await OutboxEvent.countDocuments({ type: "refund.succeeded", "payload.orderId": orderId }),
     ).toBe(2);

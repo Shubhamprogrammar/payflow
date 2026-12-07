@@ -151,6 +151,7 @@ describe("razorpay adapter", () => {
         method: "upi",
         errorCode: null,
         errorDescription: null,
+        feePaise: null,
         createdAt: new Date(1_700_000_000_000),
       },
     ]);
@@ -158,8 +159,11 @@ describe("razorpay adapter", () => {
   });
 
   it("captures with the amount and currency", async () => {
-    const { provider, calls } = setup(() => json(200, { ...paymentBody, status: "captured" }));
-    expect((await provider.capturePayment("pay_1", 240_000, "INR")).status).toBe("CAPTURED");
+    const { provider, calls } = setup(() =>
+      json(200, { ...paymentBody, status: "captured", fee: 5_664 }),
+    );
+    const captured = await provider.capturePayment("pay_1", 240_000, "INR");
+    expect(captured).toMatchObject({ status: "CAPTURED", feePaise: 5_664 });
     expect(calls[0]).toMatchObject({
       url: "https://razorpay.test/v1/payments/pay_1/capture",
       method: "POST",

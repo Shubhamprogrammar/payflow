@@ -87,7 +87,7 @@ describe("priceOrder", () => {
       totalPaise: 274_700,
       taxPaise: 10_467 + 7_612,
       commissionPaise: 20_933 + 4_229,
-      sellerNetPaise: 274_700 - 25_162,
+      sellerNetPaise: 274_700 - (10_467 + 7_612) - 25_162,
     });
   });
 
@@ -139,7 +139,9 @@ describe("priceOrder", () => {
         expect(l.taxPaise).toBeGreaterThanOrEqual(0);
         expect(l.commissionPaise).toBeLessThanOrEqual(l.taxablePaise);
       }
-      expect(totals.sellerNetPaise + totals.commissionPaise).toBe(totals.totalPaise);
+      expect(totals.sellerNetPaise + totals.taxPaise + totals.commissionPaise).toBe(
+        totals.totalPaise,
+      );
     }
   });
 });

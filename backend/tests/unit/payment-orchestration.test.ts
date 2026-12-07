@@ -250,7 +250,13 @@ describe("stripe adapter", () => {
       json(200, {
         data: [
           charge,
-          { ...charge, id: "ch_2", captured: true },
+          // the fee is used only when it is in the charge's currency
+          {
+            ...charge,
+            id: "ch_2",
+            captured: true,
+            balance_transaction: { fee: 320, currency: "usd" },
+          },
           {
             ...charge,
             id: "ch_3",
@@ -259,7 +265,12 @@ describe("stripe adapter", () => {
             failure_message: "Declined",
           },
           { ...charge, id: "ch_4", status: "pending" },
-          { ...charge, id: "ch_5", refunded: true },
+          {
+            ...charge,
+            id: "ch_5",
+            refunded: true,
+            balance_transaction: { fee: 9, currency: "inr" },
+          },
         ],
       }),
     );
@@ -273,7 +284,10 @@ describe("stripe adapter", () => {
     ]);
     expect(tries[0]).toMatchObject({ orderId: "pi_1", currency: "USD", method: "card" });
     expect(tries[2]).toMatchObject({ errorCode: "card_declined", errorDescription: "Declined" });
-    expect(calls[0]?.url).toBe("https://stripe.test/v1/charges?payment_intent=pi_1&limit=100");
+    expect(tries.map((t) => t.feePaise)).toEqual([null, 320, null, null, null]);
+    expect(calls[0]?.url).toBe(
+      "https://stripe.test/v1/charges?payment_intent=pi_1&limit=100&expand%5B%5D=data.balance_transaction",
+    );
   });
 
   it("captures the charge's PaymentIntent once, with the amount", async () => {

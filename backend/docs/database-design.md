@@ -235,6 +235,28 @@ One per provider (`provider` **unique**), created with defaults the first time i
 
 The inbox: `provider`, `eventId` (**unique with provider**: duplicates are dropped), `type`, `object` (`PAYMENT` / `REFUND` / `OTHER`), `providerOrderId`, `providerPaymentId`, `providerRefundId`, `refundReceipt`, `payloadHash` (SHA-256 of the raw body), `occurredAt`, `status` (`RECEIVED` / `PROCESSED` / `IGNORED` / `DEAD`), `duplicates`, `attempts`, `replays`, `lastError`, `result`, `processedAt`. Index `{ status, updatedAt }` for the sweep. The provider's payload (customer email, phone, card details) is deliberately not stored. See [webhook-flow.md](webhook-flow.md).
 
+## Phase 8 collections
+
+Design and rules: [ledger-design.md](ledger-design.md). `refunds` gained `taxReversalPaise`. `outboxEvents` gained `lastError` and is now consumed (status `PUBLISHED`, `publishedAt`, `attempts`) by the ledger publisher; `payment.captured` and `payment.refund_required` payloads gained `feePaise`. `orders.totals.sellerNetPaise` now means total − GST − commission (new orders; older test/dev orders keep the old value).
+
+The three ledger collections are **append-only**: the `appendOnly` middleware (`models/append-only.ts`) refuses updates, deletes, replaces, bulk writes and re-saves through mongoose. Corrections are reversal journals.
+
+### `ledgerAccounts` (`models/ledger-account.model.ts`)
+
+`code` (chart of accounts in `config/constants.ts` `LEDGER_ACCOUNTS`), `type` (`ASSET` / `LIABILITY` / `REVENUE` / `EXPENSE`), `currency`, `sellerId` (only for `SELLER_PAYABLE`), `name`. **Unique** `{ code, currency, sellerId }`. No stored balance: it is always summed from the entries.
+
+### `ledgerJournals` (`models/ledger-journal.model.ts`)
+
+`key` (**unique**, `<KIND>:<source id>`: a source is posted once), `kind`, `currency`, `totalPaise` (= debits = credits), `lineCount`, `description`, `sourceType` + `sourceId` (required), `eventId` (the outbox event), `reversalOf` (**unique partial**: reversed at most once), `postedBy` (null = system), `reason`, `postedAt`. Indexes: `{ sourceType, sourceId }`, `{ kind, postedAt: -1 }`, `{ postedAt: -1 }`.
+
+### `ledgerEntries` (`models/ledger-entry.model.ts`)
+
+One line: `journalId`, `accountId`, and copies of `accountCode`, `accountType`, `kind`, `currency` (reports need no joins), `side` (`DEBIT` / `CREDIT`), `amountPaise` (≥ 1), `sellerId` and `orderId` (whose order the line is about, also on commission and tax lines), `postedAt`. Indexes: `{ journalId }`, `{ accountId, postedAt: -1 }`, `{ sellerId, currency, postedAt: -1 }`, `{ orderId }`, `{ accountCode, currency, postedAt: -1 }`.
+
+### `sellerBalances` (`models/seller-balance.model.ts`)
+
+Projection of each seller's `SELLER_PAYABLE`: `sellerId`, `currency` (**unique together**), `balancePaise`, `creditsPaise`, `debitsPaise`, `entryCount`, `lastPostedAt`. Moved by `$inc` in the posting transaction; verified against and rebuilt from the entries on demand. Never the source of truth.
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -245,5 +267,5 @@ The inbox: `provider`, `eventId` (**unique with provider**: duplicates are dropp
 | 5 ✅  | `payments`, `paymentAttempts`, `downloadGrants`                                                                          |
 | 6 ✅  | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
 | 7 ✅  | `webhookEvents`, `refunds` (`notifications` deferred: refund and payment events wait in the outbox)                      |
-| 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
+| 8 ✅  | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
 | 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |

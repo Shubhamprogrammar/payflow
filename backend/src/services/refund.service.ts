@@ -103,6 +103,7 @@ const toSellerRefund = (refund: RefundDocument) => ({
   ...toRefundResponse(refund),
   customerId: refund.customerId.toString(),
   commissionReversalPaise: refund.commissionReversalPaise ?? null,
+  taxReversalPaise: refund.taxReversalPaise ?? null,
   sellerAdjustmentPaise: refund.sellerAdjustmentPaise ?? null,
 });
 
@@ -469,12 +470,7 @@ const completeRefund = async (refund: RefundDocument) => {
 
     const order = await Order.findById(done.orderId, null, { session });
     if (!order) throw new Error("refunded order is missing");
-    const split = splitRefund(
-      order.totals.totalPaise,
-      order.totals.commissionPaise,
-      order.refundedPaise,
-      done.amountPaise,
-    );
+    const split = splitRefund(order.totals, order.refundedPaise, done.amountPaise);
     const full = order.refundedPaise + done.amountPaise >= order.totals.totalPaise;
     const moved = await Order.updateOne(
       { _id: order._id, refundPendingPaise: mongoose.trusted({ $gte: done.amountPaise }) },

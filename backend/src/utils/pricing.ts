@@ -56,7 +56,8 @@ export interface OrderTotals {
   totalPaise: number;
   taxPaise: number;
   commissionPaise: number;
-  // what the seller keeps before gateway fees: total - commission
+  // what the seller is owed: total - gst - commission. the platform holds the
+  // gst for the government and bears the gateway fee (phase 8 ledger)
   sellerNetPaise: number;
 }
 
@@ -143,6 +144,7 @@ export const priceOrder = (lines: PricingLine[], discountPaise: number, currency
 
   const netItems = sum((line) => line.netPaise);
   const commissionPaise = sum((line) => line.commissionPaise);
+  const taxPaise = sum((line) => line.taxPaise);
   const totalPaise = netItems + shippingPaise;
 
   const totals: OrderTotals = {
@@ -150,9 +152,9 @@ export const priceOrder = (lines: PricingLine[], discountPaise: number, currency
     discountPaise,
     shippingPaise,
     totalPaise,
-    taxPaise: sum((line) => line.taxPaise),
+    taxPaise,
     commissionPaise,
-    sellerNetPaise: totalPaise - commissionPaise,
+    sellerNetPaise: totalPaise - taxPaise - commissionPaise,
   };
   return { lines: priced, totals };
 };

@@ -34,7 +34,7 @@ The allowed moves are listed in `PAYMENT_TRANSITIONS`. Every change is a conditi
      - payment `CAPTURED`; checkout and orders `PAID`
      - stock confirmed, bookings confirmed, download grants created
      - bought lines removed from the cart
-     - a `payment.captured` outbox event
+     - a `payment.captured` outbox event (with the provider's fee when known); the ledger books it within seconds ([ledger-design.md](ledger-design.md))
 
 ## When things go wrong
 

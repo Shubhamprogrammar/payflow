@@ -6,6 +6,8 @@ import {
   type ProviderOrder,
   type ProviderPayment,
   type ProviderRefund,
+  type ProviderSettlementItem,
+  type ProviderTransfer,
   type WebhookInput,
   type WebhookParseResult,
 } from "./payment-provider.js";
@@ -40,6 +42,8 @@ interface RazorpayPaymentBody {
   method?: string | null;
   error_code?: string | null;
   error_description?: string | null;
+  // set once captured, gst on the fee included
+  fee?: number | null;
   created_at: number;
 }
 
@@ -69,7 +73,76 @@ export const RAZORPAY_CAPABILITIES: ProviderCapabilities = {
   // never capture on it (manual capture)
   cancelOrder: false,
   clientSecret: false,
+  // route: needs to be enabled on the account, and a linked account per seller
+  transfers: true,
 };
+
+// route transfer entity
+interface RazorpayTransferBody {
+  id: string;
+  recipient: string;
+  amount: number;
+  currency: string;
+  status?: string | null;
+  settlement_status?: string | null;
+  notes?: Record<string, string> | unknown[] | null;
+  created_at: number;
+}
+
+// one line of /settlements/recon/combined
+interface RazorpayReconItem {
+  entity_id: string;
+  type: string;
+  amount: number;
+  fee?: number | null;
+  currency: string;
+  settled?: boolean | null;
+  settlement_id?: string | null;
+  created_at: number;
+}
+
+// "processed" means the money is in the linked account; "settled" that razorpay
+// paid it out to the seller's bank. anything unknown is treated as not done yet.
+const toTransfer = (body: RazorpayTransferBody): ProviderTransfer => {
+  let status: ProviderTransfer["status"] = "PENDING";
+  if (body.status === "processed") status = "PROCESSED";
+  else if (body.status === "failed") status = "FAILED";
+  else if (body.status === "reversed") status = "REVERSED";
+  // razorpay sends notes as [] when there are none
+  const notes = body.notes && !Array.isArray(body.notes) ? body.notes : {};
+  return {
+    id: body.id,
+    accountId: body.recipient,
+    amountPaise: body.amount,
+    currency: body.currency,
+    status,
+    settled: body.settlement_status === "settled",
+    receipt: typeof notes.receipt === "string" ? notes.receipt : null,
+    createdAt: new Date(body.created_at * 1000),
+  };
+};
+
+const RECON_TYPES: Record<string, ProviderSettlementItem["type"]> = {
+  payment: "PAYMENT",
+  refund: "REFUND",
+  transfer: "TRANSFER",
+};
+
+const toSettlementItem = (item: RazorpayReconItem): ProviderSettlementItem => ({
+  type: RECON_TYPES[item.type] ?? "OTHER",
+  entityId: item.entity_id,
+  amountPaise: Math.abs(item.amount),
+  feePaise: typeof item.fee === "number" ? item.fee : null,
+  currency: item.currency,
+  settled: item.settled === true,
+  settlementId: item.settlement_id ?? null,
+  createdAt: new Date(item.created_at * 1000),
+});
+
+const PAGE = 100;
+// a guard so a provider bug cannot keep us paging forever
+const MAX_PAGES = 50;
+const DAY_MS = 86_400_000;
 
 const toOrder = (order: RazorpayOrderBody): ProviderOrder => ({
   id: order.id,
@@ -108,6 +181,7 @@ const toPayment = (body: RazorpayPaymentBody): ProviderPayment => {
     method: body.method ?? null,
     errorCode: body.error_code ?? null,
     errorDescription: body.error_description ?? null,
+    feePaise: typeof body.fee === "number" ? body.fee : null,
     createdAt: new Date(body.created_at * 1000),
   };
 };
@@ -298,5 +372,55 @@ export const createRazorpayProvider = ({
     },
 
     parseWebhook: (input) => parseRazorpayWebhook(input, webhookSecret),
+
+    // route "direct transfer" from our balance to a linked account. razorpay has
+    // no idempotency key here: our transfer id goes in the notes, and a transfer
+    // whose reply was lost is found again with listTransfers before any re-send.
+    createTransfer: async (input) =>
+      toTransfer(
+        await call<RazorpayTransferBody>("POST", "/transfers", {
+          account: input.accountId,
+          amount: input.amountPaise,
+          currency: input.currency,
+          notes: { ...input.notes, receipt: input.receipt },
+        }),
+      ),
+
+    fetchTransfer: async (transferId) =>
+      toTransfer(
+        await call<RazorpayTransferBody>("GET", `/transfers/${encodeURIComponent(transferId)}`),
+      ),
+
+    listTransfers: async (from, to) => {
+      const found: ProviderTransfer[] = [];
+      const range = `from=${Math.floor(from.getTime() / 1000)}&to=${Math.floor(to.getTime() / 1000)}`;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const list = await call<{ items: RazorpayTransferBody[] }>(
+          "GET",
+          `/transfers?${range}&count=${PAGE}&skip=${page * PAGE}`,
+        );
+        found.push(...list.items.map(toTransfer));
+        if (list.items.length < PAGE) break;
+      }
+      return found;
+    },
+
+    // the combined recon report is per day (payments, refunds, transfers, fees)
+    fetchSettlementItems: async (from, to) => {
+      const items: ProviderSettlementItem[] = [];
+      for (let day = from.getTime(); day < to.getTime(); day += DAY_MS) {
+        const d = new Date(day);
+        const date = `year=${d.getUTCFullYear()}&month=${d.getUTCMonth() + 1}&day=${d.getUTCDate()}`;
+        for (let page = 0; page < MAX_PAGES; page += 1) {
+          const list = await call<{ items: RazorpayReconItem[] }>(
+            "GET",
+            `/settlements/recon/combined?${date}&count=${PAGE}&skip=${page * PAGE}`,
+          );
+          items.push(...list.items.map(toSettlementItem));
+          if (list.items.length < PAGE) break;
+        }
+      }
+      return items;
+    },
   };
 };

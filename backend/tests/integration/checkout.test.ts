@@ -260,8 +260,10 @@ describe("checkout and orders (integration)", () => {
     expect(sold.body.data.totals).toMatchObject({
       totalPaise: 224_800,
       commissionPaise: 20_933,
-      sellerNetPaise: 224_800 - 20_933,
     });
+    // the platform holds the gst, so the seller's net leaves it out too
+    const soldTotals = sold.body.data.totals as { taxPaise: number; sellerNetPaise: number };
+    expect(soldTotals.sellerNetPaise).toBe(224_800 - 20_933 - soldTotals.taxPaise);
 
     // the buyer's own view has no commission, other people get 404
     const mine = await request(app)

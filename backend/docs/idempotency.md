@@ -10,6 +10,8 @@ This doc explains how a retried request avoids running a money-moving operation 
 | `POST /payments/mine/:id/switch-provider` | required          | `payments.switch-provider` |
 | `POST /refunds`                           | required          | `refunds.request`          |
 | `POST /refunds/issue`                     | required          | `refunds.issue`            |
+| `POST /ledger/journals`                   | required          | `ledger.adjust`            |
+| `POST /ledger/journals/:id/reverse`       | required          | `ledger.reverse`           |
 | `POST /checkout`                          | optional          | `checkout.create`          |
 
 The key is 8–128 characters of `[A-Za-z0-9_-]`; a UUID is recommended. Keys belong to the signed-in user and the endpoint, so two users can't collide.
@@ -36,6 +38,7 @@ The HTTP layer isn't the only guard. The operations underneath are idempotent by
 - provider orders created under a claim
 - provider `Idempotency-Key`s on Stripe calls
 - refunds reserved with a conditional `$inc` and found again by receipt
+- ledger journals keyed by their source (`CAPTURE:<paymentId>`, `REVERSAL:<journalId>`…)
 
 So even a request that loses its key after a crash can't charge or refund twice.
 

@@ -1,10 +1,9 @@
 import mongoose, { Schema } from "mongoose";
 
 // "something happened" records, written in the SAME transaction as the change
-// (checkout created, expired...). a publisher can then deliver them to other
-// parts of the system (notifications, ledger) without ever losing one, even if
-// the process crashes right after the commit. the publisher comes with the
-// first consumer (phase 5+); until then events wait here as PENDING.
+// (checkout created, payment captured...). the publisher (jobs/ledger.job) then
+// delivers them without ever losing one, even if the process crashes right after
+// the commit. today the only consumer is the ledger (services/ledger.service).
 const outboxEventSchema = new Schema(
   {
     type: { type: String, required: true },
@@ -14,6 +13,8 @@ const outboxEventSchema = new Schema(
     status: { type: String, enum: ["PENDING", "PUBLISHED"], required: true, default: "PENDING" },
     attempts: { type: Number, required: true, default: 0 },
     publishedAt: { type: Date, default: null },
+    // why the last delivery failed (it is tried again on the next run)
+    lastError: { type: String, default: null },
   },
   { timestamps: true, strict: true, collection: "outboxEvents" },
 );

@@ -30,13 +30,15 @@ export const createShop = async (app: Express, name = "Asha Crafts") => {
   const seller = await createSellerAndLogin(app);
   const storeId = (await createStoreViaApi(app, seller.accessToken, name)).id;
 
-  const lamp = async (stock = 5, currency: "INR" | "USD" = "INR") => {
+  // taxRateBps: gst included in the price (0 = none)
+  const lamp = async (stock = 5, currency: "INR" | "USD" = "INR", taxRateBps = 0) => {
     const sku = uniqueSku("LAMP");
     const product = await createProductViaApi(
       app,
       seller.accessToken,
       physicalProduct(storeId, {
         currency,
+        taxRateBps,
         variants: [{ sku, title: "Standard", pricePaise: 20_000, stock }],
       }),
     );

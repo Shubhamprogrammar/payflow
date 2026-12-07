@@ -2,6 +2,79 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 8: Financial engine ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Double-entry ledger** ([ledger-design.md](ledger-design.md)):
+  - Chart of accounts: payment clearing, gateway clearing, settlement clearing, seller payable (one per seller), refund liabilities, tax liabilities, commission revenue, gateway fees, platform adjustments. Types `ASSET`, `LIABILITY`, `REVENUE`, `EXPENSE`.
+  - `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`: balances are always summed from the entries, never stored on the account.
+  - Pure rules in `utils/ledger.ts` (`checkJournal`: balanced, positive whole paise, both sides, a seller on seller lines, ≤ 50 lines), unit tested like `money.ts`.
+  - **Immutable:** journals, entries and accounts are append-only (`models/append-only.ts` blocks updates, deletes, replaces, bulk writes and re-saves). Corrections are reversal journals, at most one per journal.
+  - **No duplicates:** unique journal key `<KIND>:<source id>`; every journal has a source (`sourceType`, `sourceId`, `eventId`).
+- **Posting through the outbox** (your decision): `jobs/ledger.job.ts` runs `publishOutbox` every 5 s. Each event's journals and its `PUBLISHED` mark commit in one transaction. A failing event keeps `lastError`, is retried, and doesn't block the others. This is also the outbox publisher the earlier phases were waiting for.
+  - `payment.captured` → `CAPTURE` (per order: clearing debit; seller payable, commission and GST credits) + `GATEWAY_FEE`.
+  - `refund.succeeded` → `ORDER_REFUND` (each party gives back its share) or `RECOVERY_REFUND`.
+  - `payment.refund_required` → `LATE_PAYMENT` (held as a refund liability) + `GATEWAY_FEE`.
+  - Amounts are rebuilt from the immutable orders and refunds and checked against the event.
+- **Commission engine and GST** (your decisions): the platform holds GST and bears the gateway fee. `sellerNetPaise` is now total − GST − commission. `splitRefund` gives back GST as well as commission with cumulative rounding (`taxReversalPaise` added to refunds).
+- **Gateway fees:** `ProviderPayment.feePaise` from Razorpay `fee` and Stripe's expanded `balance_transaction` (same currency only), carried in the outbox payload.
+- **Seller earnings:** `sellerBalances` projection updated in the posting transaction, with verify and rebuild (super admin, audited). `GET /earnings` and `/earnings/entries` for sellers, own data only.
+- **Reports (admin):** accounts with balances, journals, entries, trial balance (optionally as of a date), commission per seller, integrity check.
+- **Manual journals (super admin only, your decision):** adjustments and reversals, with a reason, `Idempotency-Key`, `postedBy` and an audit entry.
+- **Permissions:** `ledger:read` (admin), `ledger:adjust` (super admin), `earnings:read-own` (seller).
+- **Docs:** new `ledger-design.md`; updated API spec, database design, security, architecture, refund engine, payment lifecycle, idempotency, README, `frontend/types/api.ts`.
+
+### Files
+
+- Created:
+  - `src/utils/ledger.ts`
+  - `src/models/{append-only,ledger-account.model,ledger-journal.model,ledger-entry.model,seller-balance.model}.ts`
+  - `src/services/ledger.service.ts`, `src/controllers/ledger.controller.ts`, `src/routes/ledger.routes.ts`, `src/jobs/ledger.job.ts`
+  - `tests/unit/ledger.test.ts`, `tests/integration/ledger.test.ts`
+  - `docs/ledger-design.md`
+- Modified:
+  - `src/app.ts`, `src/server.ts`, `src/config/constants.ts`
+  - `src/models/{outbox-event,refund}.model.ts`
+  - `src/services/{payment,refund}.service.ts`
+  - `src/services/providers/{payment-provider,razorpay.provider,stripe.provider}.ts`
+  - `src/utils/{pricing,refund-split}.ts`
+  - tests: `helpers/{payment-provider,paid-order}.ts`, `unit/{pricing,payments,payment-orchestration,webhooks-refunds}.test.ts`, `integration/{checkout,refunds}.test.ts`
+  - docs, README, `frontend/types/api.ts`
+
+### Tests executed (2026-12-07)
+
+| Check                                                   | Result                                                                                                                                                                            |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                                                                                                                                             |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380/1 npm test`      | ✅ 357 passed, 3 skipped (sandbox, no Razorpay test keys), 27 files (without `TEST_REDIS_URL`: 353 passed, the 4 BullMQ tests skipped)                                            |
+| `ledger` + `refunds` + `webhooks` integration, 3 runs   | ✅ 33 / 33 each time                                                                                                                                                              |
+| Frontend `tsc --noEmit`, `eslint` and prettier on types | ✅                                                                                                                                                                                |
+| Built server against Compose MongoDB/Redis (port 4100)  | ✅ ready, 4 workers in-process (ledger publisher included), `/ledger` and `/earnings` answer `401` without auth, clean shutdown; smoke database and Redis db 1 removed afterwards |
+
+New tests: 25 in total, 15 unit (`tests/unit/ledger.test.ts`) and 10 integration (`tests/integration/ledger.test.ts`). The 3 refund-split tests were rewritten for GST, and the adapter tests gained fee assertions.
+
+- **Ledger imbalance rejected:** unbalanced, one-sided, zero/negative/fractional, too many lines, too large, seller-less seller lines, unknown accounts; an unbalanced manual adjustment returns 400 and posts nothing.
+- **Duplicate posting:** re-delivering an event posts nothing; three concurrent publishers post each source once.
+- **Immutability:** update, update many, delete many, find-and-delete, re-save and document delete all refused.
+- **Reversal:** cancels exactly; once only; a reversal can't be reversed; two concurrent reversals → one 201, one 409.
+- **Refunds:** an order refunded in two parts nets every account to zero; the split sums exactly in uneven parts, including the −1 paisa edge case.
+- **Late money:** held as a refund liability and cleared by the recovery refund.
+- **Unauthorized access:** sellers and customers can't read the ledger; admins can't adjust; a seller sees only their own earnings, even when asking for another seller's order.
+- **Recovery:** a drifted seller balance is found by the integrity check and rebuilt; a broken event waits with its reason without blocking others.
+
+### Known issues / next
+
+- **Fees not reported at capture** (Stripe settling in another currency) aren't posted yet. Phase 9 settlement reconciliation will post them with the same key.
+- **GST on gateway fees** is part of the fee expense (no input-tax-credit account yet).
+- **`sellerNetPaise` changed meaning:** orders created before this phase keep the old value (total − commission). Only dev and test data is affected.
+- **Refunds from before Phase 8** have no `taxReversalPaise`; the ledger treats it as 0 (the seller line takes it), which still balances.
+- **Append-only is enforced in the app**, not by database permissions; the integrity check detects direct tampering. A restricted database role is a Phase 10 item.
+- **Reports aggregate on each request.** Period closing balances can be added later without changing the entries.
+- **Deferred:** notifications (outbox events without a ledger effect are marked `PUBLISHED` with no consumer).
+
+**Next recommended milestone:** Phase 9, settlements and reconciliation (seller payouts from `SELLER_PAYABLE`, gateway settlement into `GATEWAY_CLEARING`, fee reconciliation, reconciliation runs).
+
 ## Phase 7: Webhooks and refunds ✅ (2026-12-07)
 
 ### Completed tasks
@@ -110,7 +183,7 @@ New tests: 34 in total, 11 unit and 23 integration.
 
 - **Capture called twice (harmless):** two workers settling the same authorisation at the same moment can both send the capture call. The provider captures once and refuses or replays the second, and fulfilment runs once. This is tested, and the behaviour dates from Phase 5.
 - **Razorpay refunds and lost replies:** Razorpay refunds have no idempotency key, so a lost reply relies on finding the refund by receipt before any re-send. See security.md, "Known trade-offs (Phase 7)".
-- **No ledger yet:** commission reversal and seller adjustment are calculated and sent in an outbox event, but nothing posts them to a ledger yet. The Phase 8 double-entry ledger will consume them.
+- **No ledger yet:** commission reversal and seller adjustment are calculated and sent in an outbox event, but nothing posts them to a ledger yet. The Phase 8 double-entry ledger will consume them. _(Done in Phase 8.)_
 - **Deferred:** notifications. Outbox events for payments and refunds are waiting for a consumer.
 - **No sandbox tests:** there are none yet for Stripe or for webhooks against the real providers.
 

@@ -94,13 +94,13 @@ See [.env.example](.env.example). Every variable is validated at startup.
 src/
   config/        env, constants, logger, MongoDB (db.ts), Redis (redis.ts)
   models/        Mongoose models: users, sellers, catalogue, cart, checkout, orders, holds, coupons, commissions, payments, download grants
-  services/      business logic (providers/: PaymentProvider interface + Razorpay and Stripe adapters; refunds; webhook inbox)
+  services/      business logic (providers/: PaymentProvider interface + Razorpay and Stripe adapters; refunds; webhook inbox; ledger)
   controllers/   request handlers
   routes/        Express routers
   middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), idempotency, uploads, errors
-  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds)
+  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds, ledger outbox publisher)
   scripts/       one-off CLI scripts (create-super-admin)
-  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing, refund split
+  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing, refund split, double-entry ledger rules
   types/         API types, Express augmentation
   app.ts         createApp(options): builds the Express app, no I/O
   server.ts      connects MongoDB/Redis, starts the server, graceful shutdown
@@ -111,4 +111,4 @@ docs/            architecture, database, API, security, deployment, progress
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Progress](docs/implementation-progress.md)
+[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Ledger design](docs/ledger-design.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Progress](docs/implementation-progress.md)

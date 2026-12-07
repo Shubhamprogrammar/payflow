@@ -58,9 +58,11 @@ const refundSchema = new Schema(
       default: null,
     },
 
-    // set when it succeeds (ORDER refunds), for the ledger in phase 8: the share
-    // of the platform's commission that goes back, and what the seller gives up
+    // set when it succeeds (ORDER refunds), for the ledger: the share of the
+    // platform's commission and of the gst it holds that goes back, and what the
+    // seller gives up (see utils/refund-split)
     commissionReversalPaise: { type: Number, default: null },
+    taxReversalPaise: { type: Number, default: null },
     sellerAdjustmentPaise: { type: Number, default: null },
     succeededAt: { type: Date, default: null },
     failedAt: { type: Date, default: null },

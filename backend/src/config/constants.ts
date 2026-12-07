@@ -46,6 +46,15 @@ export const PERMISSIONS = [
   // see every refund, refund directly, retry and sync
   "refunds:manage",
   "webhooks:manage",
+  // phase 8: ledger
+  "ledger:read",
+  // manual journals, reversals and rebuilding projections (super admin only)
+  "ledger:adjust",
+  "earnings:read-own",
+  // phase 9: settlements and reconciliation
+  "settlements:manage",
+  "settlements:read-own",
+  "reconciliation:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -64,6 +73,9 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "refunds:review",
   "refunds:manage",
   "webhooks:manage",
+  "ledger:read",
+  "settlements:manage",
+  "reconciliation:manage",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -79,6 +91,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     "coupons:manage-own",
     "refunds:request",
     "refunds:review",
+    "earnings:read-own",
+    "settlements:read-own",
   ],
   ADMIN: ADMIN_PERMISSIONS,
   // super admin can do everything
@@ -276,6 +290,140 @@ export const REFUND_LIMITS = {
 // RECEIVED (waiting or retrying) -> PROCESSED | IGNORED, or DEAD after every retry failed
 export const WEBHOOK_EVENT_STATUSES = ["RECEIVED", "PROCESSED", "IGNORED", "DEAD"] as const;
 export type WebhookEventStatus = (typeof WEBHOOK_EVENT_STATUSES)[number];
+
+// ---------- ledger (phase 8) ----------
+
+export const LEDGER_ACCOUNT_TYPES = ["ASSET", "LIABILITY", "REVENUE", "EXPENSE"] as const;
+export type LedgerAccountType = (typeof LEDGER_ACCOUNT_TYPES)[number];
+
+// the chart of accounts. one account per code and currency; SELLER_PAYABLE has
+// one per seller too.
+export const LEDGER_ACCOUNTS = {
+  // captured money the provider holds for us, not yet settled to our bank
+  PAYMENT_CLEARING: { type: "ASSET", name: "Payment clearing", perSeller: false },
+  // settled by the gateway, on the way to our bank (phase 9)
+  GATEWAY_CLEARING: { type: "ASSET", name: "Gateway clearing", perSeller: false },
+  // paid out to a seller, waiting for the bank to confirm (phase 9)
+  SETTLEMENT_CLEARING: { type: "ASSET", name: "Settlement clearing", perSeller: false },
+  // what we owe each seller
+  SELLER_PAYABLE: { type: "LIABILITY", name: "Seller payable", perSeller: true },
+  // money captured that we could not honour and must give back
+  REFUND_LIABILITY: { type: "LIABILITY", name: "Refund liabilities", perSeller: false },
+  // gst collected (prices include it), owed to the government
+  TAX_LIABILITY: { type: "LIABILITY", name: "Tax liabilities", perSeller: false },
+  COMMISSION_REVENUE: { type: "REVENUE", name: "Platform commission revenue", perSeller: false },
+  GATEWAY_FEES: { type: "EXPENSE", name: "Gateway fees", perSeller: false },
+  // goodwill credits and corrections posted by a super admin
+  PLATFORM_ADJUSTMENTS: { type: "EXPENSE", name: "Platform adjustments", perSeller: false },
+} as const satisfies Record<string, { type: LedgerAccountType; name: string; perSeller: boolean }>;
+export type LedgerAccountCode = keyof typeof LEDGER_ACCOUNTS;
+export const LEDGER_ACCOUNT_CODES = Object.keys(LEDGER_ACCOUNTS) as [
+  LedgerAccountCode,
+  ...LedgerAccountCode[],
+];
+
+export const LEDGER_SIDES = ["DEBIT", "CREDIT"] as const;
+export type LedgerSide = (typeof LEDGER_SIDES)[number];
+
+// what a journal records. the source (payment, refund...) + kind make its key,
+// so the same thing is never posted twice
+export const JOURNAL_KINDS = [
+  "CAPTURE",
+  "GATEWAY_FEE",
+  "ORDER_REFUND",
+  "LATE_PAYMENT",
+  "RECOVERY_REFUND",
+  "ADJUSTMENT",
+  "REVERSAL",
+  // phase 9: paying sellers out
+  "PAYOUT_INITIATED",
+  "PAYOUT_PROCESSED",
+  "PAYOUT_FAILED",
+  "PAYOUT_REVERSED",
+] as const;
+export type JournalKind = (typeof JOURNAL_KINDS)[number];
+
+export const LEDGER_LIMITS = {
+  LINES_PER_JOURNAL: 50,
+  REASON_MAX_LENGTH: 500,
+  // outbox events handled per publisher run
+  OUTBOX_BATCH: 100,
+};
+
+// ---------- settlements and reconciliation (phase 9) ----------
+
+// how money reaches a seller: our own simulator, or razorpay route transfers
+export const PAYOUT_RAILS = ["SIMULATOR", "RAZORPAY_ROUTE"] as const;
+export type PayoutRail = (typeof PAYOUT_RAILS)[number];
+
+// one per seller in a batch. these are four different facts and never mixed up:
+// CALCULATED  we worked out what to pay (nothing sent)
+// INITIATED   the transfer was sent to the rail (money committed, not yet the seller's)
+// PROCESSED   the rail moved it to the seller's account (we no longer owe it)
+// SETTLED     the rail confirmed it reached the seller's bank
+// FAILED / REVERSED: it did not happen, or came back; we owe the seller again
+export const TRANSFER_STATUSES = [
+  "CALCULATED",
+  "INITIATED",
+  "PROCESSED",
+  "SETTLED",
+  "FAILED",
+  "REVERSED",
+] as const;
+export type TransferStatus = (typeof TRANSFER_STATUSES)[number];
+
+// a batch is done when all its transfers are SETTLED, FAILED or REVERSED
+export const SETTLEMENT_STATUSES = ["PROCESSING", "COMPLETED", "COMPLETED_WITH_FAILURES"] as const;
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[number];
+
+export const SETTLEMENT_LIMITS = {
+  // a transfer with no final answer after this long is "delayed" in reconciliation
+  // and in the integrity checks
+  DELAYED_AFTER_MS: 24 * 60 * 60 * 1000,
+  // the verify job checks open transfers again after this long; also the wait
+  // before re-sending a transfer that got no answer (longer than any timeout)
+  RECHECK_AFTER_MS: 120_000,
+  MAX_AUTO_SUBMITS: 5,
+  HOLD_REASON_MAX_LENGTH: 500,
+};
+
+export const RECONCILIATION_KINDS = ["PAYMENT", "REFUND", "TRANSFER", "SETTLEMENT"] as const;
+export type ReconciliationKind = (typeof RECONCILIATION_KINDS)[number];
+
+export const RECONCILIATION_ISSUES = [
+  // the provider has it, we do not
+  "MISSING_INTERNAL",
+  // we have it, the provider does not
+  "MISSING_PROVIDER",
+  // the same money twice (e.g. two captured payments for one checkout)
+  "DUPLICATE",
+  "AMOUNT_MISMATCH",
+  "STATUS_MISMATCH",
+  // still not final after SETTLEMENT_LIMITS.DELAYED_AFTER_MS
+  "DELAYED",
+  // a refund / transfer at the provider that matches nothing of ours
+  "UNMATCHED_REFUND",
+  "UNMATCHED_TRANSFER",
+  // the provider's fee differs from the fee in our ledger (or ours is missing)
+  "FEE_MISMATCH",
+  // the money moved but the ledger has no journal for it
+  "MISSING_JOURNAL",
+] as const;
+export type ReconciliationIssue = (typeof RECONCILIATION_ISSUES)[number];
+
+export const RECONCILIATION_RUN_STATUSES = ["RUNNING", "COMPLETED", "FAILED"] as const;
+export const RECONCILIATION_ITEM_STATUSES = ["OPEN", "RESOLVED", "IGNORED"] as const;
+export type ReconciliationItemStatus = (typeof RECONCILIATION_ITEM_STATUSES)[number];
+
+export const RECONCILIATION_LIMITS = {
+  // the longest window one run may cover
+  MAX_WINDOW_DAYS: 31,
+  // gateways settle in a few working days; later than this is "delayed"
+  SETTLEMENT_DELAYED_AFTER_DAYS: 5,
+  // a RUNNING run older than this died with its process
+  STALE_RUN_MS: 60 * 60 * 1000,
+  NOTE_MAX_LENGTH: 500,
+};
 
 // we check the real type from the file bytes, never the name or the browser's claim
 export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];

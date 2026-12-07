@@ -16,6 +16,21 @@ const sellerSchema = new Schema(
     rejectionReason: { type: String, default: null, maxlength: 500 },
     reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     reviewedAt: { type: Date, default: null },
+    // payouts (phase 9): the seller's razorpay route linked account ("acc_..."),
+    // set by an admin once razorpay has activated it
+    routeAccountId: { type: String, default: null },
+    // an admin stopped payouts (investigation, chargebacks...); earnings still accrue
+    payoutHold: {
+      type: new Schema(
+        {
+          reason: { type: String, required: true, maxlength: 500 },
+          by: { type: Schema.Types.ObjectId, ref: "User", required: true },
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
   },
   { timestamps: true, strict: true },
 );

@@ -13,6 +13,8 @@ export interface ProviderCapabilities {
   cancelOrder: boolean;
   // the browser needs a secret from the order to pay (stripe's client_secret)
   clientSecret: boolean;
+  // can move money from our balance to a seller's linked account (razorpay route)
+  transfers: boolean;
 }
 
 export interface CreateProviderOrderInput {
@@ -45,6 +47,8 @@ export interface ProviderPayment {
   method: string | null;
   errorCode: string | null;
   errorDescription: string | null;
+  // what the provider kept from a captured payment (null = not known yet)
+  feePaise: number | null;
   createdAt: Date;
 }
 
@@ -72,6 +76,46 @@ export interface ProviderRefund {
   status: "PENDING" | "PROCESSED" | "FAILED";
   // the receipt we sent (null for refunds made in the provider's dashboard)
   receipt: string | null;
+}
+
+// money to a seller's linked account (razorpay route), from our balance
+export interface CreateTransferInput {
+  // the seller's linked account at the provider (razorpay "acc_...")
+  accountId: string;
+  amountPaise: number;
+  currency: CurrencyCode;
+  // our transfer id, saved on the provider side: after a lost reply we find the
+  // transfer again by it instead of paying twice
+  receipt: string;
+  notes: Record<string, string>;
+}
+
+export interface ProviderTransfer {
+  id: string;
+  accountId: string;
+  amountPaise: number;
+  currency: string;
+  // PENDING = sent, not moved yet; PROCESSED = in the seller's account
+  status: "PENDING" | "PROCESSED" | "FAILED" | "REVERSED";
+  // the provider confirmed it reached the seller's bank
+  settled: boolean;
+  receipt: string | null;
+  createdAt: Date;
+}
+
+// one line of the provider's settlement report: money it settled (or will settle)
+// to us, with the fee it kept
+export interface ProviderSettlementItem {
+  type: "PAYMENT" | "REFUND" | "TRANSFER" | "OTHER";
+  // the provider's payment / refund / transfer id
+  entityId: string;
+  // always positive
+  amountPaise: number;
+  feePaise: number | null;
+  currency: string;
+  settled: boolean;
+  settlementId: string | null;
+  createdAt: Date;
 }
 
 // a webhook as it arrived: the exact bytes (signatures cover them) and the headers
@@ -129,6 +173,13 @@ export interface PaymentProvider {
   fetchPaymentRefunds: (paymentId: string) => Promise<ProviderRefund[]>;
   // checks the signature and reads the event. local work only, no provider call.
   parseWebhook: (input: WebhookInput) => WebhookParseResult;
+  // payouts (capabilities.transfers); providers without them refuse (REJECTED)
+  createTransfer: (input: CreateTransferInput) => Promise<ProviderTransfer>;
+  fetchTransfer: (transferId: string) => Promise<ProviderTransfer>;
+  // transfers created in [from, to): finds one whose reply was lost, and reconciles
+  listTransfers: (from: Date, to: Date) => Promise<ProviderTransfer[]>;
+  // the settlement report for [from, to): what the provider settled to us and its fees
+  fetchSettlementItems: (from: Date, to: Date) => Promise<ProviderSettlementItem[]>;
 }
 
 // REJECTED:  the provider answered and said no. safe to treat as "did not happen".
@@ -139,13 +190,14 @@ export type ProviderErrorKind = "REJECTED" | "UNCERTAIN";
 export interface ProviderError extends Error {
   isProviderError: true;
   kind: ProviderErrorKind;
-  provider: PaymentProviderName;
+  // SIMULATOR: the payout simulator (services/payout-simulator) fails the same way
+  provider: PaymentProviderName | "SIMULATOR";
   // the provider's own code, e.g. BAD_REQUEST_ERROR or card_declined
   providerCode: string | null;
 }
 
 export const createProviderError = (
-  provider: PaymentProviderName,
+  provider: PaymentProviderName | "SIMULATOR",
   kind: ProviderErrorKind,
   message: string,
   providerCode: string | null = null,

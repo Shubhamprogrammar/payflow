@@ -164,6 +164,10 @@ export const withHealthTracking = (
     createRefund: track(provider.createRefund),
     fetchRefund: track(provider.fetchRefund),
     fetchPaymentRefunds: track(provider.fetchPaymentRefunds),
+    createTransfer: track(provider.createTransfer),
+    fetchTransfer: track(provider.fetchTransfer),
+    listTransfers: track(provider.listTransfers),
+    fetchSettlementItems: track(provider.fetchSettlementItems),
   };
 };
 

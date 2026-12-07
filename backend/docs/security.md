@@ -153,6 +153,23 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 - Razorpay refunds have no idempotency key: a lost reply is handled by listing refunds and matching our receipt, with a 2-minute wait before any re-send. If Razorpay were slower than that to list a new refund, a re-send could happen; Razorpay itself refuses refunds above the captured amount, which caps the damage at what is left on the payment.
 - Refunds do not cancel service bookings (product decision); restocking happens on a full refund without tracking a physical return.
 
+## Ledger (Phase 8)
+
+| Area                 | Control                                                                                                                                                                      | Where                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Correct books        | Every journal is checked before posting: balanced (BigInt sums), positive whole paise, one currency, known accounts, a seller on seller lines (unit tested)                  | `utils/ledger.ts` `checkJournal`     |
+| History can't change | Journals, entries and accounts are append-only through the models; corrections are reversal journals, reversed at most once (unique index) (tested)                          | `models/append-only.ts`              |
+| No double posting    | Unique journal key per source; journal, entries, balances and the outbox mark in one transaction; three concurrent publishers post once (tested)                             | `ledger.service.ts`                  |
+| Amounts not trusted  | The publisher rebuilds lines from the immutable order totals and refund split and checks them against the event's amount, rather than copying amounts from the event         | `draftsFor`                          |
+| Manual postings      | Super admin only (`ledger:adjust`), `Idempotency-Key` required, reason required, `postedBy` on the journal and an audit entry in the same transaction (tested)               | `ledger.routes.ts`, `postAdjustment` |
+| Seller data          | `/earnings` resolves the seller from the token; the seller filter is set server-side after the query filters, so a query can't widen it (tested with another seller's order) | `listMyEarningEntries`               |
+| Detecting tampering  | `GET /ledger/integrity` re-adds every journal, finds orphan entries, checks every currency balances, compares seller balances with the entries, lists failing outbox events  | `checkIntegrity`                     |
+
+### Known trade-offs (Phase 8)
+
+- Append-only is enforced in the application (mongoose middleware). Someone with direct database access can still change rows; the integrity check detects unbalanced or orphaned results. A database role without update/delete on the ledger collections is a Phase 10 hardening item.
+- Admins (`ledger:read`) see every seller's earnings and commissions; that is intended for finance operations.
+
 ## Planned controls
 
 | Phase | Control                                                  |
@@ -163,6 +180,7 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 | 5 ✅  | Done, see above                                          |
 | 6 ✅  | Done, see above                                          |
 | 7 ✅  | Done, see above                                          |
+| 8 ✅  | Done, see above                                          |
 | 10    | Dependency auditing in CI, security review, load testing |
 
 ## Never

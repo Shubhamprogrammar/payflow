@@ -19,11 +19,14 @@ import { checkoutRoutes } from "./routes/checkout.routes.js";
 import { commissionRoutes } from "./routes/commission.routes.js";
 import { couponRoutes } from "./routes/coupon.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { earningsRoutes, ledgerRoutes } from "./routes/ledger.routes.js";
 import { orderRoutes } from "./routes/order.routes.js";
 import { paymentProviderRoutes } from "./routes/payment-provider.routes.js";
 import { paymentRoutes } from "./routes/payment.routes.js";
 import { productRoutes } from "./routes/product.routes.js";
+import { reconciliationRoutes } from "./routes/reconciliation.routes.js";
 import { refundRoutes } from "./routes/refund.routes.js";
+import { settlementRoutes } from "./routes/settlement.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
 import { storeRoutes } from "./routes/store.routes.js";
 import { uploadRoutes } from "./routes/upload.routes.js";
@@ -32,6 +35,7 @@ import { webhookEventRoutes, webhookIngestRoutes } from "./routes/webhook.routes
 import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
 import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
+import { createPayoutSimulator, type PayoutSimulator } from "./services/payout-simulator.js";
 import type { PaymentProvider } from "./services/providers/payment-provider.js";
 import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
 import type { EnqueueWebhook } from "./services/webhook.service.js";
@@ -56,6 +60,8 @@ interface AppOptions {
   // the webhook queue in the real server. without it events wait in the inbox
   // (the sweep queues them); tests process them directly.
   enqueueWebhook?: EnqueueWebhook;
+  // the payout simulator; server.ts shares one with the worker, tests steer it
+  payoutSimulator?: PayoutSimulator;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
@@ -71,6 +77,7 @@ export const createApp = ({
   scheduleCheckoutExpiry,
   paymentProviders,
   enqueueWebhook,
+  payoutSimulator,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -93,6 +100,10 @@ export const createApp = ({
     logger,
     paymentProviders ?? createPaymentProviders(config),
   );
+  const settlementDeps = {
+    ...paymentDeps,
+    simulator: payoutSimulator ?? createPayoutSimulator(config),
+  };
   const webhookDeps = {
     ...paymentDeps,
     enqueueWebhook: enqueueWebhook ?? (() => Promise.resolve()),
@@ -149,6 +160,10 @@ export const createApp = ({
   app.use(`${API_PREFIX}/payment-providers`, paymentProviderRoutes(paymentDeps));
   app.use(`${API_PREFIX}/refunds`, refundRoutes(paymentDeps));
   app.use(`${API_PREFIX}/webhook-events`, webhookEventRoutes(webhookDeps));
+  app.use(`${API_PREFIX}/ledger`, ledgerRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/earnings`, earningsRoutes(settlementDeps));
+  app.use(`${API_PREFIX}/settlements`, settlementRoutes(settlementDeps));
+  app.use(`${API_PREFIX}/reconciliation`, reconciliationRoutes(settlementDeps));
   app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
   app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
   app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));

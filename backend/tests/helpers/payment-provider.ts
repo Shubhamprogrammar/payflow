@@ -5,6 +5,8 @@ import type {
   ProviderOrder,
   ProviderPayment,
   ProviderRefund,
+  ProviderSettlementItem,
+  ProviderTransfer,
 } from "../../src/services/providers/payment-provider.js";
 import { createProviderError } from "../../src/services/providers/payment-provider.js";
 import {
@@ -28,7 +30,11 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
   const orders = new Map<string, ProviderOrder>();
   const payments = new Map<string, ProviderPayment>();
   const refunds = new Map<string, ProviderRefund>();
-  const calls = { createOrder: 0, capture: 0, fetch: 0, cancel: 0, refund: 0 };
+  const transfers = new Map<string, ProviderTransfer>();
+  // lines the settlement report has on top of the ones made from payments and
+  // refunds (a payment we never heard of, a wrong fee...)
+  const extraSettlementItems: ProviderSettlementItem[] = [];
+  const calls = { createOrder: 0, capture: 0, fetch: 0, cancel: 0, refund: 0, transfer: 0 };
   const behaviour = {
     createOrder: "ok" as "ok" | "timeout" | "reject",
     // ok | timeout (nothing happened) | lost-reply (it worked, the answer got lost) | reject
@@ -39,6 +45,10 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
     refund: "ok" as "ok" | "timeout" | "lost-reply" | "reject",
     // the status a new refund gets (PENDING = settles later, see settleRefund)
     refundStatus: "PROCESSED" as ProviderRefund["status"],
+    // ok | timeout (nothing happened) | lost-reply (sent, the answer got lost) | reject
+    transfer: "ok" as "ok" | "timeout" | "lost-reply" | "reject",
+    // the status a new transfer gets (see settleTransfer)
+    transferStatus: "PROCESSED" as ProviderTransfer["status"],
   };
   let counter = 0;
   const nextId = (prefix: string) => {
@@ -116,6 +126,8 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
         return Promise.reject(rejected("Capture amount must match"));
       }
       payment.status = "CAPTURED";
+      // like razorpay: 2% kept by the provider, known once captured
+      payment.feePaise = Math.round(payment.amountPaise * 0.02);
       if (behaviour.capture === "lost-reply") return Promise.reject(uncertain());
       return Promise.resolve({ ...payment });
     },
@@ -159,6 +171,73 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
         [...refunds.values()].filter((r) => r.paymentId === paymentId).map((r) => ({ ...r })),
       );
     },
+    createTransfer: (input) => {
+      calls.transfer += 1;
+      if (isStripe) return Promise.reject(rejected("Stripe transfers are not supported here"));
+      if (behaviour.transfer === "timeout") return Promise.reject(uncertain());
+      if (behaviour.transfer === "reject") return Promise.reject(rejected("Account not activated"));
+      const transfer: ProviderTransfer = {
+        id: nextId("trf"),
+        accountId: input.accountId,
+        amountPaise: input.amountPaise,
+        currency: input.currency,
+        status: behaviour.transferStatus,
+        settled: false,
+        receipt: input.receipt,
+        createdAt: new Date(),
+      };
+      transfers.set(transfer.id, transfer);
+      if (behaviour.transfer === "lost-reply") return Promise.reject(uncertain());
+      return Promise.resolve({ ...transfer });
+    },
+    fetchTransfer: (id) => {
+      readable();
+      const transfer = transfers.get(id);
+      return transfer
+        ? Promise.resolve({ ...transfer })
+        : Promise.reject(rejected("no such transfer"));
+    },
+    listTransfers: (from, to) => {
+      readable();
+      return Promise.resolve(
+        [...transfers.values()]
+          .filter((t) => t.createdAt >= from && t.createdAt < to)
+          .map((t) => ({ ...t })),
+      );
+    },
+    // made from what happened here: captured payments with their fee, processed
+    // refunds and transfers, plus extraSettlementItems
+    fetchSettlementItems: (from, to) => {
+      readable();
+      const items: ProviderSettlementItem[] = [
+        ...[...payments.values()]
+          .filter((p) => p.status === "CAPTURED" || p.status === "REFUNDED")
+          .map((p) => ({
+            type: "PAYMENT" as const,
+            entityId: p.id,
+            amountPaise: p.amountPaise,
+            feePaise: p.feePaise,
+            currency: p.currency,
+            settled: true,
+            settlementId: "setl_FAKE",
+            createdAt: p.createdAt,
+          })),
+        ...[...refunds.values()]
+          .filter((r) => r.status === "PROCESSED")
+          .map((r) => ({
+            type: "REFUND" as const,
+            entityId: r.id,
+            amountPaise: r.amountPaise,
+            feePaise: 0,
+            currency: payments.get(r.paymentId)?.currency ?? "INR",
+            settled: true,
+            settlementId: "setl_FAKE",
+            createdAt: payments.get(r.paymentId)?.createdAt ?? new Date(),
+          })),
+        ...extraSettlementItems,
+      ];
+      return Promise.resolve(items.filter((i) => i.createdAt >= from && i.createdAt < to));
+    },
     // the real parsers, so tests exercise the real signature checks
     parseWebhook: (input) =>
       isStripe
@@ -184,6 +263,19 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
     refund.status = status;
     markRefunded(refund.paymentId);
     return { ...refund };
+  };
+
+  // route moves (or fails, or reverses) a transfer, and later settles it to the bank
+  const settleTransfer = (
+    transferId: string,
+    status: ProviderTransfer["status"],
+    settled = false,
+  ) => {
+    const transfer = transfers.get(transferId);
+    if (!transfer) throw new Error(`unknown transfer ${transferId}`);
+    transfer.status = status;
+    transfer.settled = settled;
+    return { ...transfer };
   };
 
   // a signed webhook as this provider would send it: { body, headers }
@@ -256,6 +348,7 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
       method: "card",
       errorCode: status === "FAILED" ? "BAD_REQUEST_ERROR" : null,
       errorDescription: status === "FAILED" ? "Card declined by the bank" : null,
+      feePaise: null,
       createdAt: new Date(),
     };
     payments.set(payment.id, payment);
@@ -266,5 +359,18 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
     };
   };
 
-  return { provider, behaviour, calls, pay, payments, orders, refunds, settleRefund, webhook };
+  return {
+    provider,
+    behaviour,
+    calls,
+    pay,
+    payments,
+    orders,
+    refunds,
+    settleRefund,
+    transfers,
+    settleTransfer,
+    extraSettlementItems,
+    webhook,
+  };
 };

@@ -200,17 +200,19 @@ describe("stripe webhooks", () => {
 });
 
 describe("refund split", () => {
-  it("gives back the same share of commission as the share refunded", () => {
-    // order of 1000.00 with 100.00 commission, half refunded
-    expect(splitRefund(100_000, 10_000, 0, 50_000)).toEqual({
+  it("gives back the same share of commission and gst as the share refunded", () => {
+    // order of 1000.00 with 100.00 commission and 152.54 gst, half refunded
+    expect(
+      splitRefund({ totalPaise: 100_000, commissionPaise: 10_000, taxPaise: 15_254 }, 0, 50_000),
+    ).toEqual({
       commissionReversalPaise: 5_000,
-      sellerAdjustmentPaise: 45_000,
+      taxReversalPaise: 7_627,
+      sellerAdjustmentPaise: 37_373,
     });
   });
 
-  it("adds up to exactly the commission however the order is refunded", () => {
-    const total = 99_999;
-    const commission = 12_347;
+  it("adds up to exactly the commission and gst however the order is refunded", () => {
+    const order = { totalPaise: 99_999, commissionPaise: 12_347, taxPaise: 15_253 };
     for (const parts of [
       [33_333, 33_333, 33_333],
       [1, 2, 99_996],
@@ -218,26 +220,36 @@ describe("refund split", () => {
       [101, 202, 303, 99_393],
     ]) {
       let before = 0;
-      let reversed = 0;
+      let commission = 0;
+      let tax = 0;
       let sellerSide = 0;
       for (const amount of parts) {
-        const split = splitRefund(total, commission, before, amount);
-        expect(split.commissionReversalPaise + split.sellerAdjustmentPaise).toBe(amount);
+        const split = splitRefund(order, before, amount);
+        expect(
+          split.commissionReversalPaise + split.taxReversalPaise + split.sellerAdjustmentPaise,
+        ).toBe(amount);
         expect(split.commissionReversalPaise).toBeGreaterThanOrEqual(0);
-        reversed += split.commissionReversalPaise;
+        expect(split.taxReversalPaise).toBeGreaterThanOrEqual(0);
+        commission += split.commissionReversalPaise;
+        tax += split.taxReversalPaise;
         sellerSide += split.sellerAdjustmentPaise;
         before += amount;
       }
-      expect(reversed).toBe(commission);
-      expect(sellerSide).toBe(total - commission);
+      expect(commission).toBe(order.commissionPaise);
+      expect(tax).toBe(order.taxPaise);
+      expect(sellerSide).toBe(order.totalPaise - order.commissionPaise - order.taxPaise);
     }
   });
 
   it("stays exact for very large amounts", () => {
     const total = 9_000_000_000_000;
-    expect(splitRefund(total, 900_000_000_000, 0, total).commissionReversalPaise).toBe(
-      900_000_000_000,
+    const split = splitRefund(
+      { totalPaise: total, commissionPaise: 900_000_000_000, taxPaise: 1_372_881_355_932 },
+      0,
+      total,
     );
+    expect(split.commissionReversalPaise).toBe(900_000_000_000);
+    expect(split.taxReversalPaise).toBe(1_372_881_355_932);
   });
 });
 

@@ -106,6 +106,9 @@ Routes check **permissions**; roles map to permissions in `src/config/constants.
 | `refunds:review`           |          |   ✓    |   ✓   |      ✓      |
 | `refunds:manage`           |          |        |   ✓   |      ✓      |
 | `webhooks:manage`          |          |        |   ✓   |      ✓      |
+| `ledger:read`              |          |        |   ✓   |      ✓      |
+| `ledger:adjust`            |          |        |       |      ✓      |
+| `earnings:read-own`        |          |   ✓    |       |      ✓      |
 | `admins:manage`            |          |        |       |      ✓      |
 | `audit-logs:read`          |          |        |       |      ✓      |
 
@@ -369,7 +372,7 @@ Per order (one per store in the cart):
 - `shippingPaise` = Σ flat `shipping.chargePaise` of physical lines
 - `totalPaise` = items − discount + shipping (what the buyer pays)
 - `taxPaise` = Σ line tax (already inside the total)
-- seller/admin only: `commissionPaise` = Σ line `commissionBps` × taxable value (rounded half-up per line), and `sellerNetPaise` = total − commission
+- seller/admin only: `commissionPaise` = Σ line `commissionBps` × taxable value (rounded half-up per line), and `sellerNetPaise` = total − GST − commission (what the seller is owed: the platform holds the GST and bears the gateway fee, Phase 8)
 
 ### `/checkout` (`checkout:use`)
 
@@ -522,7 +525,7 @@ Skip reasons, checked in this order: `NOT_CONFIGURED`, `DISABLED`, `EXCLUDED`, `
 
 Details, rules and failure handling: [refund-engine.md](refund-engine.md).
 
-Refund: `{ id, kind (ORDER | RECOVERY), orderId, paymentId, checkoutId, storeId, amountPaise, currency, reason, note, status, decisionNote, decidedAt, succeededAt, failedAt, createdAt, updatedAt }`. SellerRefund adds `customerId`, `commissionReversalPaise`, `sellerAdjustmentPaise` (set on success). AdminRefund adds `sellerId`, `attemptId`, `provider`, `providerPaymentId`, `providerRefundId`, `providerStatus`, `requestedBy`, `decidedBy`, `submitAttempts`, `lastSubmittedAt`, `lastSyncedAt`, `lastError { code, description } | null`.
+Refund: `{ id, kind (ORDER | RECOVERY), orderId, paymentId, checkoutId, storeId, amountPaise, currency, reason, note, status, decisionNote, decidedAt, succeededAt, failedAt, createdAt, updatedAt }`. SellerRefund adds `customerId`, `commissionReversalPaise`, `taxReversalPaise`, `sellerAdjustmentPaise` (set on success; the three add up to the amount, see [ledger-design.md](ledger-design.md#the-refund-split)). AdminRefund adds `sellerId`, `attemptId`, `provider`, `providerPaymentId`, `providerRefundId`, `providerStatus`, `requestedBy`, `decidedBy`, `submitAttempts`, `lastSubmittedAt`, `lastSyncedAt`, `lastError { code, description } | null`.
 
 Statuses: `REQUESTED`, `APPROVED`, `REJECTED`, `CANCELLED`, `PROCESSING` (sent, or waiting on the provider), `SUCCEEDED`, `FAILED`. Reasons: `CHANGED_MIND`, `DAMAGED_OR_DEFECTIVE`, `NOT_AS_DESCRIBED`, `NOT_RECEIVED`, `SERVICE_ISSUE`, `DUPLICATE_PAYMENT`, `OTHER` (`PAYMENT_RECOVERY` is set by the system).
 
@@ -555,6 +558,36 @@ Details: [webhook-flow.md](webhook-flow.md).
 
 WebhookEvent: `{ id, provider, eventId, type, object (PAYMENT | REFUND | OTHER), providerOrderId, providerPaymentId, providerRefundId, status (RECEIVED | PROCESSED | IGNORED | DEAD), duplicates, attempts, replays, lastError, result, occurredAt, receivedAt, processedAt }`. The provider's payload is not stored.
 
+## Ledger
+
+Phase 8. Details: [ledger-design.md](ledger-design.md).
+
+Shapes:
+
+- LedgerEntry: `{ id, journalId, accountId, accountCode, accountType, kind, currency, side (DEBIT | CREDIT), amountPaise, sellerId, orderId, postedAt }`.
+- LedgerJournal: `{ id, key, kind, currency, totalPaise, description, sourceType, sourceId, eventId, reversalOf, postedBy, reason, postedAt, lines: LedgerEntry[] }`. `GET /ledger/journals/:id` adds `reversedBy`.
+- LedgerAccount: `{ id, code, type, name, currency, sellerId, debitsPaise, creditsPaise, balancePaise (on the normal side), entryCount }`.
+
+Kinds: `CAPTURE`, `GATEWAY_FEE`, `ORDER_REFUND`, `LATE_PAYMENT`, `RECOVERY_REFUND`, `ADJUSTMENT`, `REVERSAL`. Account codes: `PAYMENT_CLEARING`, `GATEWAY_CLEARING`, `SETTLEMENT_CLEARING`, `SELLER_PAYABLE`, `REFUND_LIABILITY`, `TAX_LIABILITY`, `COMMISSION_REVENUE`, `GATEWAY_FEES`, `PLATFORM_ADJUSTMENTS`.
+
+| Method & path                          | Who                 | Input                                                                                                                                                | Success                                                                                                                                                 | Errors                                                                             |
+| -------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /ledger/accounts`                 | `ledger:read`       | query: `page`, `limit`, `currency?`, `code?`, `sellerId?`                                                                                            | `200` LedgerAccount[] + meta                                                                                                                            |                                                                                    |
+| `GET /ledger/journals`                 | `ledger:read`       | query: `page`, `limit`, `kind?`, `currency?`, `sourceType?`, `sourceId?`, `sellerId?`, `orderId?`, `from?`, `to?`                                    | `200` LedgerJournal[] + meta (newest first)                                                                                                             |                                                                                    |
+| `GET /ledger/journals/:id`             | `ledger:read`       |                                                                                                                                                      | `200` LedgerJournal + `reversedBy`                                                                                                                      | `404`                                                                              |
+| `GET /ledger/entries`                  | `ledger:read`       | query: `page`, `limit`, `accountId?`, `code?`, `kind?`, `currency?`, `sellerId?`, `orderId?`, `from?`, `to?`                                         | `200` LedgerEntry[] + meta                                                                                                                              |                                                                                    |
+| `GET /ledger/trial-balance`            | `ledger:read`       | query: `currency` (required), `to?` (as of)                                                                                                          | `200 { currency, asOf, accounts[{ code, type, name, debitsPaise, creditsPaise, balancePaise }], totalDebitsPaise, totalCreditsPaise, balanced }`        | `400`                                                                              |
+| `GET /ledger/commissions`              | `ledger:read`       | query: `currency` (required), `sellerId?`, `from?`, `to?`                                                                                            | `200 { currency, from, to, sellers[{ sellerId, chargedPaise, reversedPaise, netPaise }], totalNetPaise }`                                               | `400`                                                                              |
+| `GET /ledger/integrity`                | `ledger:read`       |                                                                                                                                                      | `200 { ok, unbalancedJournals, orphanEntries, currencies, sellerBalanceMismatches, outbox { pending, failing, oldestPendingAt } }`                      |                                                                                    |
+| `GET /ledger/seller-balances/verify`   | `ledger:read`       |                                                                                                                                                      | `200 { checked, mismatches[{ sellerId, currency, storedPaise, ledgerPaise }] }`                                                                         |                                                                                    |
+| `POST /ledger/seller-balances/rebuild` | `ledger:adjust`     |                                                                                                                                                      | `200 { rebuilt, mismatchesFixed }` (audited)                                                                                                            | `403`                                                                              |
+| `POST /ledger/journals`                | `ledger:adjust`     | `{ currency, reason (5–500), lines[2–50]{ account, side, amountPaise ≥ 1, sellerId? (required for SELLER_PAYABLE), orderId? } }` + `Idempotency-Key` | `201` LedgerJournal (`ADJUSTMENT`; audited)                                                                                                             | `400` unbalanced / seller missing, `403`, `404` seller not found, `422` key reused |
+| `POST /ledger/journals/:id/reverse`    | `ledger:adjust`     | `{ reason (5–500) }` + `Idempotency-Key`                                                                                                             | `201` LedgerJournal (`REVERSAL`, `reversalOf` = id; audited)                                                                                            | `403`, `404`, `409` already reversed / is a reversal                               |
+| `GET /earnings`                        | `earnings:read-own` |                                                                                                                                                      | `200 [{ currency, grossSalesPaise, refundedToCustomersPaise, commissionPaise, taxHeldPaise, adjustmentsPaise, balancePaise, lastPostedAt }]` (own only) | `403` no seller profile                                                            |
+| `GET /earnings/entries`                | `earnings:read-own` | query: `page`, `limit`, `currency?`, `kind?`, `orderId?`                                                                                             | `200` LedgerEntry[] + meta (own `SELLER_PAYABLE` lines only)                                                                                            | `403`                                                                              |
+
+Dates (`from`, `to`) are ISO 8601; `from` is inclusive, `to` exclusive.
+
 ## Planned endpoint groups
 
-`/ledger`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.
+`/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.

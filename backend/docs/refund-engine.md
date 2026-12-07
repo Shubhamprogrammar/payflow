@@ -63,19 +63,21 @@ MongoDB applies this atomically per document. With five concurrent requests for 
 - **Order:** `refundPendingPaise − amount`, `refundedPaise + amount`. Status becomes `PARTIALLY_REFUNDED`, or `REFUNDED` once everything is back.
 - **Payment:** `refundedPaise + amount`. Status becomes `PARTIALLY_REFUNDED`, or `REFUNDED` when every order of the checkout is refunded.
 - **Fully refunded order only:** download grants are revoked (`revokedAt`, and the download endpoint answers 409), and physical items are restocked (`onHand` and `available` go up by the quantity). Service bookings are left as they are, by decision.
-- An outbox event `refund.succeeded` carries the amounts and the split, for the Phase 8 ledger.
+- An outbox event `refund.succeeded` carries the amounts and the split; the ledger posts it ([ledger-design.md](ledger-design.md)).
 - `RECOVERY` refunds only mark their payment attempt (`refundId`). The money was never counted as an order payment.
 
-## Commission reversal and seller adjustment
+## Commission, GST and seller shares
 
-`splitRefund` (`utils/refund-split.ts`) gives back the same share of the platform's commission as the share of the order being refunded. It uses cumulative rounding:
+`splitRefund` (`utils/refund-split.ts`) gives back the same share of the platform's commission, and of the GST the platform holds (Phase 8), as the share of the order being refunded. It uses cumulative rounding:
 
 ```text
-reversal = floor(commission × refundedAfter / total) − floor(commission × refundedBefore / total)
-sellerAdjustment = amount − reversal
+share(part)        = floor(part × refundedAfter / total) − floor(part × refundedBefore / total)
+commissionReversal = share(commission)
+taxReversal        = share(tax)
+sellerAdjustment   = amount − commissionReversal − taxReversal
 ```
 
-However an order is refunded in parts, the reversals add up to exactly the order's commission once it is fully refunded. This is tested with uneven parts, and BigInt keeps large amounts exact. Both values are stored on the refund and sent in the outbox event. The Phase 8 ledger turns them into reversal journal entries.
+However an order is refunded in parts, the reversals add up to exactly the order's commission and GST once it is fully refunded. This is tested with uneven parts, and BigInt keeps large amounts exact. The three values are stored on the refund and sent in the outbox event, and the ledger posts them as an `ORDER_REFUND` journal ([ledger-design.md](ledger-design.md)).
 
 ## Background job
 

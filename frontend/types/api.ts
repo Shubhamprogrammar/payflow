@@ -341,6 +341,7 @@ export interface CustomerTotals {
 
 export interface SellerTotals extends CustomerTotals {
   readonly commissionPaise: number;
+  // total - gst - commission (the platform holds the gst)
   readonly sellerNetPaise: number;
 }
 
@@ -654,6 +655,7 @@ export interface Refund {
 export interface SellerRefund extends Refund {
   readonly customerId: string;
   readonly commissionReversalPaise: number | null;
+  readonly taxReversalPaise: number | null;
   readonly sellerAdjustmentPaise: number | null;
 }
 
@@ -692,4 +694,107 @@ export interface WebhookEvent {
   readonly occurredAt: string;
   readonly receivedAt: string;
   readonly processedAt: string | null;
+}
+
+// ---------- ledger (phase 8) ----------
+
+export type LedgerAccountType = "ASSET" | "LIABILITY" | "REVENUE" | "EXPENSE";
+export type LedgerAccountCode =
+  | "PAYMENT_CLEARING"
+  | "GATEWAY_CLEARING"
+  | "SETTLEMENT_CLEARING"
+  | "SELLER_PAYABLE"
+  | "REFUND_LIABILITY"
+  | "TAX_LIABILITY"
+  | "COMMISSION_REVENUE"
+  | "GATEWAY_FEES"
+  | "PLATFORM_ADJUSTMENTS";
+export type JournalKind =
+  | "CAPTURE"
+  | "GATEWAY_FEE"
+  | "ORDER_REFUND"
+  | "LATE_PAYMENT"
+  | "RECOVERY_REFUND"
+  | "ADJUSTMENT"
+  | "REVERSAL";
+
+// GET /ledger/accounts (admin)
+export interface LedgerAccount {
+  readonly id: string;
+  readonly code: LedgerAccountCode;
+  readonly type: LedgerAccountType;
+  readonly name: string;
+  readonly currency: string;
+  readonly sellerId: string | null;
+  readonly debitsPaise: number;
+  readonly creditsPaise: number;
+  // on the account's normal side (assets and expenses: debits - credits)
+  readonly balancePaise: number;
+  readonly entryCount: number;
+}
+
+// GET /ledger/entries (admin), GET /earnings/entries (seller, own only)
+export interface LedgerEntry {
+  readonly id: string;
+  readonly journalId: string;
+  readonly accountId: string;
+  readonly accountCode: LedgerAccountCode;
+  readonly accountType: LedgerAccountType;
+  readonly kind: JournalKind;
+  readonly currency: string;
+  readonly side: "DEBIT" | "CREDIT";
+  readonly amountPaise: number;
+  readonly sellerId: string | null;
+  readonly orderId: string | null;
+  readonly postedAt: string;
+}
+
+// GET /ledger/journals, /ledger/journals/:id (admin); POST adjustments and reversals
+export interface LedgerJournal {
+  readonly id: string;
+  readonly key: string;
+  readonly kind: JournalKind;
+  readonly currency: string;
+  readonly totalPaise: number;
+  readonly description: string;
+  readonly sourceType: string;
+  readonly sourceId: string;
+  readonly eventId: string | null;
+  readonly reversalOf: string | null;
+  readonly postedBy: string | null;
+  readonly reason: string | null;
+  readonly postedAt: string;
+  readonly lines: readonly LedgerEntry[];
+  // only on GET /ledger/journals/:id
+  readonly reversedBy?: string | null;
+}
+
+// GET /ledger/trial-balance?currency= (admin)
+export interface TrialBalance {
+  readonly currency: string;
+  readonly asOf: string | null;
+  readonly accounts: readonly {
+    readonly code: LedgerAccountCode;
+    readonly type: LedgerAccountType;
+    readonly name: string;
+    readonly debitsPaise: number;
+    readonly creditsPaise: number;
+    readonly balancePaise: number;
+  }[];
+  readonly totalDebitsPaise: number;
+  readonly totalCreditsPaise: number;
+  readonly balanced: boolean;
+}
+
+// GET /earnings (seller): one row per currency
+export interface SellerEarnings {
+  readonly currency: string;
+  readonly grossSalesPaise: number;
+  readonly refundedToCustomersPaise: number;
+  readonly commissionPaise: number;
+  readonly taxHeldPaise: number;
+  readonly adjustmentsPaise: number;
+  // what the platform owes the seller now
+  readonly balancePaise: number;
+  readonly lastPostedAt: string | null;
 }
