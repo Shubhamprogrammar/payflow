@@ -13,6 +13,7 @@ const inventoryReservationSchema = new Schema(
     quantity: { type: Number, required: true, min: 1 },
     status: { type: String, enum: HOLD_STATUSES, required: true, default: "HELD" },
     expiresAt: { type: Date, required: true },
+    confirmedAt: { type: Date, default: null },
     releasedAt: { type: Date, default: null },
     releaseReason: { type: String, default: null },
   },

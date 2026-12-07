@@ -193,6 +193,24 @@ One per store per checkout. `orderNumber` (**unique**), `checkoutId`, `customerI
 
 `type` (`checkout.created`, `checkout.expired`, `checkout.cancelled`), `aggregateType`, `aggregateId`, `payload`, `status` (`PENDING`/`PUBLISHED`), `attempts`, `publishedAt`. Written in the same transaction as the change. No publisher yet: it arrives with the first consumer (notifications/ledger), and will deliver the waiting events then.
 
+## Phase 5 collections
+
+`checkouts` gained `paymentId`, `paymentStartedAt` (once set, only the worker expires the checkout, after asking the provider), `capturingProviderPaymentId` (the capture lock: while set, `releaseCheckout` will not match the checkout, so it cannot expire, be cancelled or be replaced) and `paidAt`. `orders` gained `paidAt`; `inventoryReservations` and `bookings` gained `confirmedAt`.
+
+### `payments` (`models/payment.model.ts`)
+
+One per checkout: `checkoutId` (**unique**), `userId`, `provider` (`RAZORPAY`), `amountPaise` and `currency` (copied from the checkout, **immutable**), `status` (see the state table in the API spec), `providerOrderId` (**unique partial**, set once), `orderClaimedAt` (stops two requests creating two provider orders), `capturedProviderPaymentId`, `method`, `lastError { code, description }`, `authorizedAt`, `capturedAt`, `failedAt`, `cancelledAt`, `lastReconciledAt`. Indexes: `{ userId, createdAt: -1 }`, `{ status, createdAt: -1 }`. Every status change is a conditional update whose filter is the list of statuses allowed to move to the new one (`statusesThatCanBecome`).
+
+### `paymentAttempts` (`models/payment-attempt.model.ts`)
+
+One per provider payment (`pay_...`): `paymentId`, `checkoutId`, `provider`, `providerPaymentId` (**unique**), `providerOrderId`, `status` (`CREATED`/`AUTHORIZED`/`CAPTURED`/`FAILED`/`REFUNDED`, the provider's view), `amountPaise`, `currency`, `method`, `errorCode`, `errorDescription`, `notCapturedReason` (`CHECKOUT_CLOSED`, `AMOUNT_MISMATCH`, `ANOTHER_PAYMENT_IN_PROGRESS`, `CAPTURE_REFUSED`), `refundRequired` (partial index: money captured for a checkout that had closed, for Phase 7), `lastSyncedAt`. Upserted on every verify or reconcile.
+
+### `downloadGrants` (`models/download-grant.model.ts`)
+
+One per paid digital order item: `orderId`, `orderItemId` (**unique**), `customerId`, `productId`, `downloadLimit` (copied from the product, null = unlimited), `downloadsUsed`, `lastDownloadedAt`. A download is one conditional `$inc` (`$expr: limit = null or used < limit`), so the limit holds under concurrent clicks.
+
+`outboxEvents` gained `payment.captured` and `payment.refund_required`.
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -200,7 +218,8 @@ One per store per checkout. `orderNumber` (**unique**), `checkoutId`, `customerI
 | 2 ✅  | `users`, `sessions`, `authTokens`, `sellers`, `auditLogs`                                                                |
 | 3 ✅  | `stores`, `products`, `carts` (entitlements and bookings moved to Phase 4 with orders)                                   |
 | 4 ✅  | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `bookingSlots`, `coupons`, `commissionRules`, `outboxEvents` |
-| 5–6   | `payments`, `paymentAttempts`, `idempotencyRecords`, `paymentProviderConfigs`                                            |
+| 5 ✅  | `payments`, `paymentAttempts`, `downloadGrants`                                                                          |
+| 6     | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
 | 7     | `webhookEvents`, `refunds`, `notifications`                                                                              |
 | 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
 | 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |

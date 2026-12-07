@@ -34,6 +34,9 @@ export const PERMISSIONS = [
   "orders:read-all",
   "coupons:manage-own",
   "commissions:manage",
+  // phase 5: payments
+  "payments:read-all",
+  "payments:reconcile",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -46,6 +49,8 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "catalog:moderate",
   "orders:read-all",
   "commissions:manage",
+  "payments:read-all",
+  "payments:reconcile",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -152,6 +157,44 @@ export const CHECKOUT_LIMITS = {
   COUPONS_PER_CHECKOUT: 5,
   // highest commission an admin can set (50%)
   MAX_COMMISSION_BPS: 5_000,
+};
+
+// ---------- payments (phase 5) ----------
+
+export const PAYMENT_PROVIDERS = ["RAZORPAY"] as const;
+export type PaymentProviderName = (typeof PAYMENT_PROVIDERS)[number];
+
+// one payment per checkout. allowed moves are in utils/payment-state.ts
+export const PAYMENT_STATUSES = [
+  "CREATED",
+  "PENDING",
+  "AUTHORIZED",
+  "CAPTURED",
+  "FAILED",
+  "CANCELLED",
+  "PARTIALLY_REFUNDED",
+  "REFUNDED",
+] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+// one try by the customer at the provider (a card, a upi request...), as the
+// provider reports it
+export const PAYMENT_ATTEMPT_STATUSES = [
+  "CREATED",
+  "AUTHORIZED",
+  "CAPTURED",
+  "FAILED",
+  "REFUNDED",
+] as const;
+export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number];
+
+export const PAYMENT_LIMITS = {
+  // razorpay's smallest payment is 1.00
+  MIN_AMOUNT_PAISE: 100,
+  // don't open the payment window if the checkout is about to expire
+  MIN_SECONDS_LEFT: 60,
+  // a second "start payment" waits this long before creating a provider order again
+  ORDER_CLAIM_MS: 30_000,
 };
 
 // we check the real type from the file bytes, never the name or the browser's claim

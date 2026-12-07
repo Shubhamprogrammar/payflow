@@ -388,6 +388,7 @@ export interface CustomerOrder {
   readonly totals: CustomerTotals;
   readonly createdAt: string;
   readonly closedAt: string | null;
+  readonly paidAt: string | null;
 }
 
 // GET /orders/selling and the admin order endpoints
@@ -413,6 +414,8 @@ export interface Checkout {
   readonly expiresAt: string;
   readonly createdAt: string;
   readonly closedAt: string | null;
+  readonly paymentId: string | null;
+  readonly paidAt: string | null;
   readonly orders: readonly CustomerOrder[];
 }
 
@@ -445,4 +448,87 @@ export interface CommissionRule {
   readonly createdBy: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+// ---------- payments (phase 5) ----------
+
+export type PaymentStatus =
+  | "CREATED"
+  | "PENDING"
+  | "AUTHORIZED"
+  | "CAPTURED"
+  | "FAILED"
+  | "CANCELLED"
+  | "PARTIALLY_REFUNDED"
+  | "REFUNDED";
+
+export interface Payment {
+  readonly id: string;
+  readonly checkoutId: string;
+  readonly provider: "RAZORPAY";
+  readonly status: PaymentStatus;
+  readonly amountPaise: number;
+  readonly currency: string;
+  readonly providerOrderId: string | null;
+  readonly method: string | null;
+  readonly lastError: { readonly code: string | null; readonly description: string | null } | null;
+  readonly authorizedAt: string | null;
+  readonly capturedAt: string | null;
+  readonly failedAt: string | null;
+  readonly cancelledAt: string | null;
+  readonly createdAt: string;
+}
+
+// POST /payments: open Razorpay Checkout with these
+// (key, order_id = orderId, amount = amountPaise, currency, timeout = timeoutSeconds)
+export interface StartPaymentResponse {
+  readonly payment: Payment;
+  readonly providerCheckout: {
+    readonly provider: "RAZORPAY";
+    readonly key: string;
+    readonly orderId: string;
+    readonly amountPaise: number;
+    readonly currency: string;
+    readonly timeoutSeconds: number;
+  };
+}
+
+// POST /payments/mine/:id/verify, from Razorpay's success handler
+// (razorpay_order_id, razorpay_payment_id, razorpay_signature)
+export interface VerifyPaymentRequest {
+  readonly providerOrderId: string;
+  readonly providerPaymentId: string;
+  readonly signature: string;
+}
+
+export type PaymentAttemptStatus = "CREATED" | "AUTHORIZED" | "CAPTURED" | "FAILED" | "REFUNDED";
+
+// GET /payments/:id (admin)
+export interface AdminPayment extends Payment {
+  readonly userId: string;
+  readonly capturedProviderPaymentId: string | null;
+  readonly lastReconciledAt: string | null;
+  readonly attempts: readonly {
+    readonly id: string;
+    readonly providerPaymentId: string;
+    readonly status: PaymentAttemptStatus;
+    readonly amountPaise: number;
+    readonly currency: string;
+    readonly method: string | null;
+    readonly errorCode: string | null;
+    readonly errorDescription: string | null;
+    readonly notCapturedReason: string | null;
+    readonly refundRequired: boolean;
+    readonly lastSyncedAt: string;
+    readonly createdAt: string;
+  }[];
+}
+
+// GET /orders/mine/:id/items/:itemId/download
+export interface DownloadLink {
+  readonly url: string;
+  readonly fileName: string;
+  readonly expiresAt: string;
+  readonly downloadsUsed: number;
+  readonly downloadLimit: number | null;
 }

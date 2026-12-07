@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:sandbox": "vitest run --project sandbox",
     "test:watch": "vitest",
     "infra:up": "docker compose up -d mongo redis",
     "infra:down": "docker compose down"

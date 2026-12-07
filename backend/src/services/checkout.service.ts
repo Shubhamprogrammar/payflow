@@ -12,6 +12,7 @@ import { Coupon, type CouponDocument } from "../models/coupon.model.js";
 import { InventoryReservation } from "../models/inventory-reservation.model.js";
 import { Order, type OrderDocument } from "../models/order.model.js";
 import { OutboxEvent } from "../models/outbox-event.model.js";
+import { Payment } from "../models/payment.model.js";
 import { Product, type ProductDocument } from "../models/product.model.js";
 import { Store } from "../models/store.model.js";
 import {
@@ -294,6 +295,8 @@ const toCheckoutResponse = (checkout: CheckoutDocument, orders: OrderDocument[])
   expiresAt: checkout.expiresAt.toISOString(),
   createdAt: checkout.createdAt.toISOString(),
   closedAt: checkout.closedAt ? checkout.closedAt.toISOString() : null,
+  paymentId: checkout.paymentId ? checkout.paymentId.toString() : null,
+  paidAt: checkout.paidAt ? checkout.paidAt.toISOString() : null,
   orders: orders.map(toCustomerOrder),
 });
 
@@ -368,20 +371,29 @@ type CloseReason = "EXPIRED" | "CANCELLED";
 // gives back everything a checkout holds and closes it with its orders.
 // safe to run twice: the first step only matches an open checkout, and every
 // hold flips HELD -> RELEASED before its units are returned.
-const releaseCheckout = async (
+// a checkout whose payment is being captured is never released (it returns null).
+export const releaseCheckout = async (
   filter: Record<string, unknown>,
   reason: CloseReason,
   now: Date,
   session: ClientSession,
 ) => {
   const checkout = await Checkout.findOneAndUpdate(
-    { ...filter, status: "PENDING_PAYMENT" },
+    { ...filter, status: "PENDING_PAYMENT", capturingProviderPaymentId: null },
     { $set: { status: reason, closedAt: now } },
     { session, returnDocument: "after" },
   );
   if (!checkout) return null;
   const checkoutId = checkout._id;
   const release = { status: "RELEASED", releasedAt: now, releaseReason: reason };
+
+  // a payment that was not taken yet can never be taken now: we only capture
+  // while the checkout is open (an authorisation alone is released by the bank)
+  await Payment.updateOne(
+    { checkoutId, status: mongoose.trusted({ $in: ["CREATED", "PENDING", "FAILED"] }) },
+    { $set: { status: "CANCELLED", cancelledAt: now } },
+    { session },
+  );
 
   await Order.updateMany(
     { checkoutId, status: "PENDING_PAYMENT" },
@@ -471,8 +483,14 @@ export const createCheckout = async (
     result = await runInTransaction(async (session) => {
       const now = new Date();
 
-      // only one open checkout per user: starting again replaces the old one.
-      // (phase 5: a checkout with a payment in progress will not be replaced.)
+      // only one open checkout per user: starting again replaces the old one,
+      // unless its payment is being confirmed right now
+      const open = await Checkout.findOne({ userId: user.id, status: "PENDING_PAYMENT" }, null, {
+        session,
+      });
+      if (open?.capturingProviderPaymentId) {
+        throw conflict("Your payment for the current checkout is being confirmed, please wait");
+      }
       await releaseCheckout({ userId: user.id }, "CANCELLED", now, session);
 
       const quote = await buildQuote(user, input.couponCodes, deps.config, session);
@@ -644,8 +662,13 @@ export const expireCheckout = async (checkoutId: string, now = new Date()) => {
   return closed !== null;
 };
 
-// backup for lost or delayed queue jobs: expires every open checkout that is due
-export const sweepExpiredCheckouts = async (now = new Date(), batchSize = 100) => {
+// backup for lost or delayed queue jobs: expires every open checkout that is due.
+// the worker passes payment.service's expire, which asks the provider first.
+export const sweepExpiredCheckouts = async (
+  now = new Date(),
+  batchSize = 100,
+  expire: (checkoutId: string, now: Date) => Promise<boolean> = expireCheckout,
+) => {
   const due = await Checkout.find({
     status: "PENDING_PAYMENT",
     expiresAt: mongoose.trusted({ $lte: now }),
@@ -654,7 +677,7 @@ export const sweepExpiredCheckouts = async (now = new Date(), batchSize = 100) =
     .limit(batchSize);
   let expired = 0;
   for (const checkout of due) {
-    if (await expireCheckout(checkout._id.toString(), now)) expired += 1;
+    if (await expire(checkout._id.toString(), now)) expired += 1;
   }
   return expired;
 };
@@ -666,7 +689,12 @@ export const cancelCheckout = async (user: AuthUser, checkoutId: string) => {
   const closed = await runInTransaction((session) =>
     releaseCheckout({ _id: checkoutId, userId: user.id }, "CANCELLED", new Date(), session),
   );
-  if (!closed) throw conflict(`This checkout is already ${existing.status.toLowerCase()}`);
+  if (!closed) {
+    if (existing.status === "PENDING_PAYMENT") {
+      throw conflict("Your payment for this checkout is being confirmed, it cannot be cancelled");
+    }
+    throw conflict(`This checkout is already ${existing.status.toLowerCase()}`);
+  }
   return toCheckoutResponse(closed, await Order.find({ checkoutId }).sort({ _id: 1 }));
 };
 
@@ -674,8 +702,14 @@ export const cancelCheckout = async (user: AuthUser, checkoutId: string) => {
 
 const loadCheckout = async (filter: Record<string, unknown>) => {
   let checkout = await Checkout.findOne(filter);
-  // the job may not have run yet: never show a checkout as open after its time
-  if (checkout?.status === "PENDING_PAYMENT" && checkout.expiresAt <= new Date()) {
+  // the job may not have run yet: never show a checkout as open after its time.
+  // once a payment was started only the worker expires it, because it asks the
+  // provider first (the customer may have paid a moment ago).
+  if (
+    checkout?.status === "PENDING_PAYMENT" &&
+    !checkout.paymentStartedAt &&
+    checkout.expiresAt <= new Date()
+  ) {
     await expireCheckout(checkout._id.toString());
     checkout = await Checkout.findById(checkout._id);
   }

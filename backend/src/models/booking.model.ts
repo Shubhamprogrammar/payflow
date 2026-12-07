@@ -16,6 +16,7 @@ const bookingSchema = new Schema(
     slotEnd: { type: Date, required: true },
     status: { type: String, enum: HOLD_STATUSES, required: true, default: "HELD" },
     expiresAt: { type: Date, required: true },
+    confirmedAt: { type: Date, default: null },
     releasedAt: { type: Date, default: null },
     releaseReason: { type: String, default: null },
   },

@@ -23,6 +23,8 @@ const hiddenFields = [
   "*.apiKey",
   "*.keySecret",
   "*.webhookSecret",
+  "*.signature",
+  "*.razorpay_signature",
   "*.cardNumber",
   "*.cvv",
 ];

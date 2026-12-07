@@ -98,6 +98,8 @@ Routes check **permissions**; roles map to permissions in `src/config/constants.
 | `coupons:manage-own`  |          |   ✓    |       |      ✓      |
 | `orders:read-all`     |          |        |   ✓   |      ✓      |
 | `commissions:manage`  |          |        |   ✓   |      ✓      |
+| `payments:read-all`   |          |        |   ✓   |      ✓      |
+| `payments:reconcile`  |          |        |   ✓   |      ✓      |
 | `admins:manage`       |          |        |       |      ✓      |
 | `audit-logs:read`     |          |        |       |      ✓      |
 
@@ -375,24 +377,25 @@ Customer totals: `{ itemsSubtotalPaise, discountPaise, shippingPaise, taxPaise, 
 | `GET /checkout/:id`         |                                                                                                                                              | `200` Checkout                                                                                              | `404` not yours                                                                                                                                           |
 | `POST /checkout/:id/cancel` |                                                                                                                                              | `200` Checkout (`CANCELLED`)                                                                                | `404`, `409` already closed                                                                                                                               |
 
-Checkout: `{ id, status (PENDING_PAYMENT | PAID | EXPIRED | CANCELLED), currency, couponCodes, totals, expiresAt, createdAt, closedAt, orders: CustomerOrder[] }`.
+Checkout: `{ id, status (PENDING_PAYMENT | PAID | EXPIRED | CANCELLED), currency, couponCodes, totals, expiresAt, createdAt, closedAt, paymentId, paidAt, orders: CustomerOrder[] }`.
 
-Creating a checkout, in one transaction: cancels the user's previous open checkout (one open checkout per user), re-prices the cart from the database, holds stock (`available → reserved`), takes a place in each service slot, counts one use of each coupon, creates one order per store and the checkout. Everything is held until `expiresAt` (`CHECKOUT_TTL_MINUTES`, default 15); then, or on cancel, it is all given back exactly once. The cart is not emptied (that happens after payment, Phase 5). Reading a checkout after `expiresAt` shows it as `EXPIRED` even if the job has not run yet.
+Creating a checkout, in one transaction: cancels the user's previous open checkout (one open checkout per user), re-prices the cart from the database, holds stock (`available → reserved`), takes a place in each service slot, counts one use of each coupon, creates one order per store and the checkout. Everything is held until `expiresAt` (`CHECKOUT_TTL_MINUTES`, default 15); then, or on cancel, it is all given back exactly once. The cart is not emptied here: the bought lines leave the cart when the payment is captured. Reading a checkout after `expiresAt` shows it as `EXPIRED` even if the job has not run yet, unless a payment was started (then only the worker expires it, after asking the provider). While a payment is being captured the checkout cannot be cancelled or replaced (`409`).
 
 ### `/orders`
 
-CustomerOrder: `{ id, orderNumber ("PF-" + 10 hex), checkoutId, storeId, storeName, status, currency, items [{ id, productId, type, title, sku, variantTitle, slotStart, slotEnd, quantity, unitPricePaise, discountPaise, lineTotalPaise, taxRateBps, taxPaise, shippingPaise }], coupon { code, discountPaise } | null, shippingAddress | null, totals, createdAt, closedAt }`. SellerOrder (seller and admin) adds `sellerId`, `customerId`, per item `taxablePaise`, `commissionBps`, `commissionPaise`, and `totals.commissionPaise`, `totals.sellerNetPaise`. The items, prices, totals and address are a snapshot and never change.
+CustomerOrder: `{ id, orderNumber ("PF-" + 10 hex), checkoutId, storeId, storeName, status, currency, items [{ id, productId, type, title, sku, variantTitle, slotStart, slotEnd, quantity, unitPricePaise, discountPaise, lineTotalPaise, taxRateBps, taxPaise, shippingPaise }], coupon { code, discountPaise } | null, shippingAddress | null, totals, createdAt, closedAt, paidAt }`. SellerOrder (seller and admin) adds `sellerId`, `customerId`, per item `taxablePaise`, `commissionBps`, `commissionPaise`, and `totals.commissionPaise`, `totals.sellerNetPaise`. The items, prices, totals and address are a snapshot and never change.
 
-| Method & path             | Who               | Query                                                              | Success                      | Errors                  |
-| ------------------------- | ----------------- | ------------------------------------------------------------------ | ---------------------------- | ----------------------- |
-| `GET /orders/mine`        | `orders:read-own` | `page`, `limit`, `status?`                                         | `200` CustomerOrder[] + meta |                         |
-| `GET /orders/mine/:id`    | `orders:read-own` |                                                                    | `200` CustomerOrder          | `404`                   |
-| `GET /orders/selling`     | `orders:sell`     | `page`, `limit`, `status?`, `storeId?`                             | `200` SellerOrder[] + meta   | `403` no seller profile |
-| `GET /orders/selling/:id` | `orders:sell`     |                                                                    | `200` SellerOrder            | `404` not your store's  |
-| `GET /orders`             | `orders:read-all` | `page`, `limit`, `status?`, `storeId?`, `sellerId?`, `customerId?` | `200` SellerOrder[] + meta   |                         |
-| `GET /orders/:id`         | `orders:read-all` |                                                                    | `200` SellerOrder            | `404`                   |
+| Method & path                                 | Who               | Query                                                              | Success                                                          | Errors                                                                                              |
+| --------------------------------------------- | ----------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /orders/mine`                            | `orders:read-own` | `page`, `limit`, `status?`                                         | `200` CustomerOrder[] + meta                                     |                                                                                                     |
+| `GET /orders/mine/:id`                        | `orders:read-own` |                                                                    | `200` CustomerOrder                                              | `404`                                                                                               |
+| `GET /orders/mine/:id/items/:itemId/download` | `orders:read-own` |                                                                    | `200 { url, fileName, expiresAt, downloadsUsed, downloadLimit }` | `404` not yours / not a digital item / file removed, `409` order not paid or download limit used up |
+| `GET /orders/selling`                         | `orders:sell`     | `page`, `limit`, `status?`, `storeId?`                             | `200` SellerOrder[] + meta                                       | `403` no seller profile                                                                             |
+| `GET /orders/selling/:id`                     | `orders:sell`     |                                                                    | `200` SellerOrder                                                | `404` not your store's                                                                              |
+| `GET /orders`                                 | `orders:read-all` | `page`, `limit`, `status?`, `storeId?`, `sellerId?`, `customerId?` | `200` SellerOrder[] + meta                                       |                                                                                                     |
+| `GET /orders/:id`                             | `orders:read-all` |                                                                    | `200` SellerOrder                                                | `404`                                                                                               |
 
-Order statuses in Phase 4: `PENDING_PAYMENT`, `EXPIRED`, `CANCELLED` (`PAID` and fulfilment statuses arrive with payments).
+Order statuses: `PENDING_PAYMENT`, `PAID`, `EXPIRED`, `CANCELLED` (fulfilment statuses come later). Each download link uses one of the item's downloads (the seller's `downloadLimit`, null = unlimited); the link itself expires after `DOWNLOAD_URL_TTL_SECONDS`.
 
 ### `/coupons` (`coupons:manage-own`, approved seller)
 
@@ -418,6 +421,43 @@ CommissionRule: `{ id, scope (GLOBAL | CATEGORY | SELLER), category, sellerId, r
 
 All coupon and commission changes are audited.
 
+## Payments (Phase 5)
+
+Razorpay, behind a `PaymentProvider` interface (`services/providers/`). One **Payment** per checkout; each try the customer makes at Razorpay (a declined card, then UPI...) is a **PaymentAttempt**. Without `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET` every `/payments` endpoint answers `503`.
+
+Flow for the frontend:
+
+1. `POST /payments { checkoutId }` → `providerCheckout { provider, key, orderId, amountPaise, currency, timeoutSeconds }`.
+2. Open Razorpay Checkout with `key`, `order_id = orderId`, `amount`, `currency` and `timeout = timeoutSeconds`.
+3. On success, send Razorpay's `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature` to `POST /payments/mine/:id/verify` as `providerOrderId`, `providerPaymentId`, `signature`.
+4. If the answer is `AUTHORIZED` (the capture result was lost) or `503`, call `POST /payments/mine/:id/reconcile` or read `GET /checkout/:id` until it is `PAID`. After a failed try (`payment.failed` in Razorpay Checkout), the customer may simply try again in the same window.
+
+Payment: `{ id, checkoutId, provider, status, amountPaise, currency, providerOrderId, method, lastError { code, description } | null, authorizedAt, capturedAt, failedAt, cancelledAt, createdAt }`. AdminPayment adds `userId`, `capturedProviderPaymentId`, `lastReconciledAt`, `attempts [{ id, providerPaymentId, status, amountPaise, currency, method, errorCode, errorDescription, notCapturedReason, refundRequired, lastSyncedAt, createdAt }]`.
+
+| Method & path                       | Who                  | Input                                                       | Success                                     | Errors                                                                                                                                                                         |
+| ----------------------------------- | -------------------- | ----------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /payments`                    | `checkout:use`       | `{ checkoutId }`                                            | `200 { payment, providerCheckout }`         | `400` not INR / under 1.00, `404` not yours, `409` paid / closed / under 60 s left / being prepared (retry), `503` provider not configured or not answering                    |
+| `GET /payments/mine/:id`            | `checkout:use`       |                                                             | `200` Payment                               | `404`                                                                                                                                                                          |
+| `POST /payments/mine/:id/verify`    | `checkout:use`       | `{ providerOrderId, providerPaymentId, signature }`         | `200` Payment (`CAPTURED` when all is well) | `400` bad signature / another order, `404`, `409` not captured because the checkout closed or the amount differs (not charged), or captured too late (will be refunded), `503` |
+| `POST /payments/mine/:id/reconcile` | `checkout:use`       |                                                             | `200` Payment                               | `404`, `503`                                                                                                                                                                   |
+| `GET /payments`                     | `payments:read-all`  | query: `page`, `limit`, `status?`, `userId?`, `checkoutId?` | `200` Payment[] + meta                      |                                                                                                                                                                                |
+| `GET /payments/:id`                 | `payments:read-all`  |                                                             | `200` AdminPayment                          | `404`                                                                                                                                                                          |
+| `POST /payments/:id/reconcile`      | `payments:reconcile` |                                                             | `200` AdminPayment                          | `404`, `503`                                                                                                                                                                   |
+
+Statuses and allowed moves (`utils/payment-state.ts`; every move is a conditional update):
+
+| From                    | To                                                                         |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `CREATED`               | `PENDING`, `FAILED`, `CANCELLED`                                           |
+| `PENDING`               | `AUTHORIZED`, `CAPTURED`, `FAILED`, `CANCELLED`                            |
+| `FAILED`                | `PENDING`, `AUTHORIZED`, `CAPTURED`, `CANCELLED` (retry on the same order) |
+| `AUTHORIZED`            | `CAPTURED`, `FAILED` (capture refused)                                     |
+| `CAPTURED`              | `PARTIALLY_REFUNDED`, `REFUNDED` (Phase 7)                                 |
+| `PARTIALLY_REFUNDED`    | `PARTIALLY_REFUNDED`, `REFUNDED`                                           |
+| `CANCELLED`, `REFUNDED` | none                                                                       |
+
+Rules: orders are created with **manual capture**; we capture only while the checkout still holds its stock (the checkout is locked to that try first). Only a captured payment marks the checkout and its orders `PAID`, confirms the holds (`onHand` and `reserved` go down), confirms bookings, creates download grants and removes the bought lines from the cart, all in one transaction. A provider timeout is never treated as a failure.
+
 ## Planned endpoint groups
 
-`/payments`, `/payment-providers`, `/payment-routing`, `/refunds`, `/webhooks`, `/ledger`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.
+`/payment-providers`, `/payment-routing`, `/refunds`, `/webhooks`, `/ledger`, `/settlements`, `/reconciliation`, `/bookings`, `/entitlements`, `/notifications`, `/admin`, `/analytics`. Each group is documented here when its phase lands.

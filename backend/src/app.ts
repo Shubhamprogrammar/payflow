@@ -20,6 +20,7 @@ import { commissionRoutes } from "./routes/commission.routes.js";
 import { couponRoutes } from "./routes/coupon.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
 import { orderRoutes } from "./routes/order.routes.js";
+import { paymentRoutes } from "./routes/payment.routes.js";
 import { productRoutes } from "./routes/product.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
 import { storeRoutes } from "./routes/store.routes.js";
@@ -27,6 +28,8 @@ import { uploadRoutes } from "./routes/upload.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
 import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
+import type { PaymentProvider } from "./services/providers/payment-provider.js";
+import { createRazorpayProvider } from "./services/providers/razorpay.provider.js";
 import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
 
 interface AppOptions {
@@ -44,7 +47,18 @@ interface AppOptions {
   // the job queue in the real server. without it, checkouts still expire
   // (the sweep and reads catch them), tests check what was scheduled.
   scheduleCheckoutExpiry?: (checkoutId: string, expiresAt: Date) => Promise<void>;
+  // tests pass a fake provider; null turns payments off
+  paymentProvider?: PaymentProvider | null;
 }
+
+// razorpay when its keys are set, otherwise no provider (payments answer 503)
+export const createPaymentProvider = (config: AppConfig): PaymentProvider | null =>
+  config.payments.razorpay
+    ? createRazorpayProvider({
+        ...config.payments.razorpay,
+        timeoutMs: config.payments.providerTimeoutMs,
+      })
+    : null;
 
 // builds the express app. it does not connect to anything, server.ts does that,
 // so tests can create the app with fake health checks.
@@ -57,6 +71,7 @@ export const createApp = ({
   sendEmail,
   storage,
   scheduleCheckoutExpiry,
+  paymentProvider,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -73,6 +88,11 @@ export const createApp = ({
     config,
     logger,
     scheduleExpiry: scheduleCheckoutExpiry ?? (() => Promise.resolve()),
+  };
+  const paymentDeps = {
+    config,
+    logger,
+    provider: paymentProvider === undefined ? createPaymentProvider(config) : paymentProvider,
   };
   const authLimiter = rateLimiter(
     config.auth.rateLimit.windowMs,
@@ -117,7 +137,8 @@ export const createApp = ({
   app.use(`${API_PREFIX}/products`, productRoutes(marketplaceDeps));
   app.use(`${API_PREFIX}/cart`, cartRoutes(config));
   app.use(`${API_PREFIX}/checkout`, checkoutRoutes(checkoutDeps));
-  app.use(`${API_PREFIX}/orders`, orderRoutes(config));
+  app.use(`${API_PREFIX}/orders`, orderRoutes(marketplaceDeps));
+  app.use(`${API_PREFIX}/payments`, paymentRoutes(paymentDeps));
   app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
   app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
   app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));

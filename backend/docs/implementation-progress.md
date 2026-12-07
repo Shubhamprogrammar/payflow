@@ -2,6 +2,70 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 5: Razorpay ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Provider interface** (`services/providers/payment-provider.ts`): `createOrder`, `fetchPayment`, `fetchOrderPayments`, `capturePayment`, `verifyPayment`, `createRefund`, `fetchRefund`, with common types and two error kinds (`REJECTED`, `UNCERTAIN`).
+- **Razorpay adapter** (`razorpay.provider.ts`): REST over `fetch` (no SDK), Basic auth, timeout (`PAYMENT_PROVIDER_TIMEOUT_MS`), orders with **manual capture**, constant-time signature check. Field names checked against the official `razorpay` npm package's type definitions (the docs site was not reachable from the build machine).
+- **Payment records**: one `Payment` per checkout, with the amount copied from the checkout; one `PaymentAttempt` per Razorpay payment (failed card, then a successful UPI...).
+- **State machine** (`utils/payment-state.ts`): `CREATED → PENDING → AUTHORIZED → CAPTURED`, plus `FAILED` (retry allowed on the same order), `CANCELLED`, and refund states for Phase 7. Every change is a conditional update.
+- **Checkout integration**: `POST /payments` returns what Razorpay Checkout needs (key id, order id, amount, timeout = time left on the hold). `POST /payments/mine/:id/verify` checks the signature, fetches the payment from Razorpay, locks the checkout, captures, then fulfils in one transaction.
+- **Fulfilment on capture**: checkout and orders `PAID`, stock leaves `onHand`, bookings `CONFIRMED`, download grants for digital items (`GET /orders/mine/:id/items/:itemId/download`, seller's download limit enforced atomically), bought lines removed from the cart, `payment.captured` outbox event.
+- **Recovery**: `POST /payments/mine/:id/reconcile` (customer) and `POST /payments/:id/reconcile` (admin) ask Razorpay for every try; the expiry worker reconciles before releasing a checkout with a started payment.
+- **Safety rules**: a checkout being captured cannot expire, be cancelled or be replaced. Nothing is captured for a closed checkout (the bank releases the authorisation). Money captured anyway for a closed checkout is flagged `refundRequired` with an outbox event. Timeouts are never treated as failures.
+- **Admin**: `GET /payments`, `GET /payments/:id` (with attempts), permissions `payments:read-all` and `payments:reconcile`.
+- **Config**: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` (both or neither, required in production), `PAYMENT_PROVIDER_TIMEOUT_MS`.
+- **Docs**: API spec (payments section and state table, download endpoint), database design (3 new collections and new fields), security (Phase 5 controls and trade-offs), architecture (payment flow), README, deployment, `.env.example`, `docker-compose.yml`. Frontend `types/api.ts` has the payment types.
+
+### Files
+
+- Created: `src/services/providers/{payment-provider,razorpay.provider}.ts`, `src/services/payment.service.ts`, `src/controllers/payment.controller.ts`, `src/routes/payment.routes.ts`, `src/models/{payment,payment-attempt,download-grant}.model.ts`, `src/utils/payment-state.ts`, `tests/helpers/payment-provider.ts` (fake Razorpay), `tests/unit/payments.test.ts`, `tests/integration/payments.test.ts`, `tests/sandbox/razorpay.sandbox.test.ts`.
+- Modified: `src/app.ts`, `src/server.ts`, `src/config/{constants,env,logger}.ts`, `src/models/{checkout,order,inventory-reservation,booking}.model.ts`, `src/services/{checkout,order}.service.ts`, `src/controllers/order.controller.ts`, `src/routes/order.routes.ts`, `src/jobs/checkout-expiry.job.ts`, `tests/unit/config.test.ts`, `tests/integration/checkout-expiry-job.test.ts`, `vitest.config.ts` (sandbox project), `package.json` (`test:sandbox`), docs, `.env.example`, `docker-compose.yml`, `frontend/types/api.ts`.
+
+### Tests executed (2026-12-07)
+
+| Check                                                   | Result                                                                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                                                             |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`        | ✅ 262 passed, 3 skipped (sandbox, no Razorpay test keys), 21 files                               |
+| `payments.test.ts` + `checkout.test.ts` run 3 times     | ✅ 33 / 33 each time                                                                              |
+| Built server against Compose MongoDB/Redis              | ✅ starts with "payments turned off" warning without keys, worker in-process, `/payments` mounted |
+| `npm run test:sandbox` (real Razorpay test mode)        | ⏭️ not run: needs `RAZORPAY_TEST_KEY_ID` / `RAZORPAY_TEST_KEY_SECRET`                             |
+
+New tests (26 run + 3 sandbox): 10 unit (state machine, config and permissions, adapter: order body with manual capture and auth header, payment mapping, capture call, REJECTED vs UNCERTAIN for 4xx/5xx/429/timeout/non-JSON/unknown status, signature check, refunds) and 16 integration with a fake Razorpay. They cover:
+
+- **Successful payment**, end to end: stock, booking, cart, outbox and downloads, including the download limit under 4 concurrent clicks.
+- **Failed payment, then a retry** on the same order.
+- **Duplicate requests**: three concurrent starts create one provider order, and a repeated verify fulfils once.
+- **Concurrent verifies** of the same payment fulfil once.
+- **Forged signature** or a reply for another order is refused.
+- **Amount mismatch**: the payment is not captured.
+- **Capture timeout (uncertain outcome)**: the checkout stays locked, even past expiry with the provider down, and is finished later by reconcile.
+- **Crash after provider success** (verify never called): the expiry sweep captures instead of expiring.
+- **Checkout timeout**: expired, the payment is cancelled, and a late payment is not captured.
+- **Provider down at expiry**: the checkout still expires safely.
+- **Late auto-captured money** is flagged for refund.
+- **Refused capture** releases the lock.
+- **Ownership**: other customers get 404 and non-admins get 403.
+- **No provider configured**: 503.
+- **Provider order creation** timing out or being rejected, then retried.
+
+### Known issues
+
+- **Not tried against real Razorpay yet.** Run `npm run test:sandbox` with test keys, then make one test payment through Razorpay Checkout (needs the frontend or a small HTML page). In particular, confirm Razorpay accepts `payment.capture = "manual"` with `manual_expiry_period` on order creation.
+- **Refunds are not executed** (Phase 7). Payments flagged `refundRequired` must be refunded from the Razorpay dashboard for now.
+- **No webhooks** (Phase 7). Recovery relies on verify, reconcile and the expiry worker.
+- **No `Idempotency-Key` header** (Phase 6). The endpoints are idempotent by design, so retries are already safe.
+- **INR only**: Razorpay is configured for rupees. Other currencies come with Stripe and gateway selection (Phase 6).
+- **Minimum payable amount is ₹1.00.** A checkout that totals less (e.g. a 100% coupon) cannot be paid online yet.
+- **Payment and attempt statuses can drift.** The payment stays `CANCELLED` even when a late capture is flagged `refundRequired`: the attempt records the money, and refunds will reconcile it.
+- **Outbox events are still not published.**
+
+### Next recommended milestone
+
+**Phase 6: Payment orchestration** (Stripe adapter, gateway selection, `Idempotency-Key` with stored responses, provider health, safe retries).
+
 ## Phase 4: Checkout and orders ✅ (2026-12-07)
 
 ### Completed tasks
@@ -37,9 +101,9 @@ New tests (32): 13 unit (GST split, coupon rounding/caps/minimum, order pricing,
 
 ### Known issues
 
-- **No payment yet**: checkouts stay `PENDING_PAYMENT` until they expire or are cancelled. Paying, confirming holds, emptying the cart and digital entitlements come in Phase 5.
-- Starting a new checkout cancels the open one; Phase 5 must not do that while a payment is in progress.
-- No `Idempotency-Key` on `POST /checkout` yet (a double submit is harmless: the second replaces the first). Idempotency keys arrive with payments.
+- ~~**No payment yet**~~: fixed in Phase 5 (payment, confirmed holds, cart clean-up, digital downloads).
+- ~~Starting a new checkout cancels the open one even during a payment~~: fixed in Phase 5 (refused while a capture is in progress).
+- No `Idempotency-Key` on `POST /checkout` yet (a double submit is harmless: the second replaces the first). The master prompt puts idempotency keys in Phase 6.
 - Shipping is a flat charge per physical line and carries no GST. TCS/TDS and GST on the commission are not computed (ledger, Phase 8).
 - One coupon per store; no per-customer coupon limit.
 - Outbox events are written but nothing publishes them yet.

@@ -1,0 +1,49 @@
+import mongoose, { Schema, type HydratedDocument, type InferSchemaType } from "mongoose";
+import { PAYMENT_PROVIDERS, PAYMENT_STATUSES, SUPPORTED_CURRENCIES } from "../config/constants.js";
+
+// the money side of one checkout: exactly one payment per checkout (unique
+// index). the amount is copied from the checkout and can never change. status
+// only moves along PAYMENT_TRANSITIONS (utils/payment-state.ts), always with a
+// conditional update, so two workers can never both move it.
+const paymentSchema = new Schema(
+  {
+    checkoutId: { type: Schema.Types.ObjectId, ref: "Checkout", required: true, immutable: true },
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true, immutable: true },
+    provider: { type: String, enum: PAYMENT_PROVIDERS, required: true, immutable: true },
+    amountPaise: { type: Number, required: true, min: 1, immutable: true },
+    currency: { type: String, enum: SUPPORTED_CURRENCIES, required: true, immutable: true },
+    status: { type: String, enum: PAYMENT_STATUSES, required: true, default: "CREATED" },
+    // razorpay order id (order_...). set once.
+    providerOrderId: { type: String, default: null },
+    // stops two "start payment" calls from creating two provider orders
+    orderClaimedAt: { type: Date, default: null },
+    // the provider payment (pay_...) that was captured
+    capturedProviderPaymentId: { type: String, default: null },
+    method: { type: String, default: null },
+    lastError: {
+      type: new Schema(
+        { code: { type: String, default: null }, description: { type: String, default: null } },
+        { _id: false },
+      ),
+      default: null,
+    },
+    authorizedAt: { type: Date, default: null },
+    capturedAt: { type: Date, default: null },
+    failedAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+    lastReconciledAt: { type: Date, default: null },
+  },
+  { timestamps: true, strict: true },
+);
+
+paymentSchema.index({ checkoutId: 1 }, { unique: true });
+paymentSchema.index(
+  { providerOrderId: 1 },
+  { unique: true, partialFilterExpression: { providerOrderId: { $type: "string" } } },
+);
+paymentSchema.index({ userId: 1, createdAt: -1 });
+paymentSchema.index({ status: 1, createdAt: -1 });
+
+export type PaymentDocument = HydratedDocument<InferSchemaType<typeof paymentSchema>>;
+
+export const Payment = mongoose.model("Payment", paymentSchema);

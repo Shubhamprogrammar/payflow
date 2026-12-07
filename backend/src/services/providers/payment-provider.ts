@@ -1,0 +1,105 @@
+import type { CurrencyCode, PaymentProviderName } from "../../config/constants.js";
+
+// the one place with an interface: payment logic talks to this, never to a
+// provider's api directly, so a second provider (stripe, phase 6) is a new
+// adapter and not a rewrite. adapters turn provider replies into these types.
+
+export interface CreateProviderOrderInput {
+  amountPaise: number;
+  currency: CurrencyCode;
+  // our id, saved on the provider side so an order can be traced back
+  receipt: string;
+  notes: Record<string, string>;
+  // after this many minutes an uncaptured authorisation is released by the provider
+  captureWithinMinutes: number;
+}
+
+export interface ProviderOrder {
+  id: string;
+  amountPaise: number;
+  currency: string;
+  status: "CREATED" | "ATTEMPTED" | "PAID";
+}
+
+export interface ProviderPayment {
+  id: string;
+  orderId: string | null;
+  amountPaise: number;
+  currency: string;
+  status: "CREATED" | "AUTHORIZED" | "CAPTURED" | "REFUNDED" | "FAILED";
+  method: string | null;
+  errorCode: string | null;
+  errorDescription: string | null;
+  createdAt: Date;
+}
+
+// what the customer's browser gets back from the provider's checkout
+export interface VerifyPaymentInput {
+  orderId: string;
+  paymentId: string;
+  signature: string;
+}
+
+export interface CreateRefundInput {
+  paymentId: string;
+  amountPaise: number;
+  receipt: string;
+  notes: Record<string, string>;
+}
+
+export interface ProviderRefund {
+  id: string;
+  paymentId: string;
+  amountPaise: number;
+  status: "PENDING" | "PROCESSED" | "FAILED";
+}
+
+export interface PaymentProvider {
+  name: PaymentProviderName;
+  // safe to send to the browser (it opens the provider's checkout with it)
+  publicKey: string;
+  createOrder(input: CreateProviderOrderInput): Promise<ProviderOrder>;
+  fetchPayment(paymentId: string): Promise<ProviderPayment>;
+  // every try made against one order (used to reconcile)
+  fetchOrderPayments(orderId: string): Promise<ProviderPayment[]>;
+  capturePayment(
+    paymentId: string,
+    amountPaise: number,
+    currency: string,
+  ): Promise<ProviderPayment>;
+  // checks the signature the browser sent; true only if the provider made it
+  verifyPayment(input: VerifyPaymentInput): Promise<boolean>;
+  createRefund(input: CreateRefundInput): Promise<ProviderRefund>;
+  fetchRefund(refundId: string): Promise<ProviderRefund>;
+}
+
+// REJECTED:  the provider answered and said no. safe to treat as "did not happen".
+// UNCERTAIN: timeout, network error or a 5xx. the call MAY have worked, so the
+//            caller must check again later and never assume it failed.
+export type ProviderErrorKind = "REJECTED" | "UNCERTAIN";
+
+export interface ProviderError extends Error {
+  isProviderError: true;
+  kind: ProviderErrorKind;
+  provider: PaymentProviderName;
+  // the provider's own code, e.g. BAD_REQUEST_ERROR
+  providerCode: string | null;
+}
+
+export const createProviderError = (
+  provider: PaymentProviderName,
+  kind: ProviderErrorKind,
+  message: string,
+  providerCode: string | null = null,
+  cause?: unknown,
+): ProviderError =>
+  Object.assign(new Error(message, cause === undefined ? undefined : { cause }), {
+    name: "ProviderError",
+    isProviderError: true as const,
+    kind,
+    provider,
+    providerCode,
+  });
+
+export const isProviderError = (error: unknown): error is ProviderError =>
+  error instanceof Error && (error as Partial<ProviderError>).isProviderError === true;

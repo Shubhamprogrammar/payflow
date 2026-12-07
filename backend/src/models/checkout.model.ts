@@ -3,7 +3,7 @@ import { CHECKOUT_STATUSES, SUPPORTED_CURRENCIES } from "../config/constants.js"
 import { shippingAddressSchema, totalsSchema } from "./address.schema.js";
 
 // one customer purchase. it can hold orders from several sellers (one order per
-// store) and is paid once (phase 5). while PENDING_PAYMENT, stock and slots are
+// store) and is paid once (see payment.service). while PENDING_PAYMENT, stock and slots are
 // held until expiresAt; then the expiry job releases them.
 const checkoutSchema = new Schema(
   {
@@ -16,6 +16,15 @@ const checkoutSchema = new Schema(
     orderIds: [{ type: Schema.Types.ObjectId, ref: "Order" }],
     expiresAt: { type: Date, required: true },
     closedAt: { type: Date, default: null },
+    // phase 5: payment
+    paymentId: { type: Schema.Types.ObjectId, ref: "Payment", default: null },
+    // set once a provider order exists: from then on only the worker (which
+    // checks with the provider first) may expire this checkout
+    paymentStartedAt: { type: Date, default: null },
+    // the provider payment we are capturing. while set, the checkout cannot be
+    // released, so the stock we are charging for cannot be given away.
+    capturingProviderPaymentId: { type: String, default: null },
+    paidAt: { type: Date, default: null },
   },
   { timestamps: true, strict: true },
 );

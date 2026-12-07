@@ -10,7 +10,7 @@ import {
 } from "../../src/jobs/checkout-expiry.job.js";
 import { Checkout } from "../../src/models/checkout.model.js";
 import { connectTestDb, dropTestDb } from "../helpers/auth.js";
-import { silentLogger } from "../helpers/test-app.js";
+import { silentLogger, testConfig } from "../helpers/test-app.js";
 
 const redisUrl = inject("redisUrl");
 
@@ -27,7 +27,11 @@ describe.skipIf(!redisUrl)("checkout expiry job (bullmq + redis)", () => {
   beforeAll(async () => {
     await connectTestDb();
     queue = createCheckoutExpiryQueue(connections[0], `payflow-test-${randomUUID().slice(0, 8)}`);
-    worker = await startCheckoutExpiryWorker(queue, connections[1], silentLogger);
+    worker = await startCheckoutExpiryWorker(queue, connections[1], silentLogger, {
+      config: testConfig(),
+      logger: silentLogger,
+      provider: null,
+    });
   });
 
   afterAll(async () => {

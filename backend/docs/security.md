@@ -53,22 +53,22 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 
 ## Marketplace (Phase 3)
 
-| Area                  | Control                                                                                                                                                                                       | Where                                       |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Upload type           | The real type is detected from the file's bytes (`file-type`); the file name and the client's `Content-Type` are ignored. Images: JPEG/PNG/WebP. Digital files: PDF/ZIP/EPUB/MP3/MP4/JPEG/PNG | `storage.service.ts` (`detectFileType`)     |
-| Upload size           | multer memory storage with a hard byte limit (`UPLOAD_IMAGE_MAX_BYTES` 5 MB, `UPLOAD_FILE_MAX_BYTES` 10 MB), one file per request, `413` over the limit                                       | `upload.middleware.ts`                      |
-| Upload order          | Upload routes check login, permission and ownership before the body is read, and are mounted before the JSON-only middleware                                                                  | `upload.routes.ts`, `app.ts`                |
-| Private digital files | Stored as Cloudinary `raw` + `private`: no public URL exists. The storage id is never returned by the API                                                                                     | `storage.service.ts`, `toPublicProduct`     |
-| Download links        | Signed locally, expire after `DOWNLOAD_URL_TTL_SECONDS` (300 s), `Cache-Control: no-store`. Phase 3 only gives them to the owning seller; buyers get them after payment (Phase 4+)            | `getDigitalDownloadUrl`                     |
-| File names            | Paths, control characters and `<>:"/\|?*` removed before a name is stored or used in a download                                                                                               | `cleanFileName`                             |
-| File integrity        | SHA-256 of every digital file stored with it                                                                                                                                                  | `uploadDigitalFile`                         |
-| Ownership             | Every seller query filters by `ownerUserId`; another seller's store or product answers `404`, never `403`, so ids cannot be probed                                                            | `getOwnedStore`, product service            |
-| Seller standing       | Only `APPROVED` sellers can manage stores/products; suspending a seller or store hides everything in one transaction                                                                          | `getApprovedSeller`, `syncSellerVisibility` |
-| Server-side prices    | The cart stores no prices; every read re-prices from the database. Client-sent prices are ignored (tested). Sellers cannot buy from their own store                                           | `cart.service.ts`                           |
-| Stock races           | Conditional atomic updates; stock never goes negative or below reserved (tested with concurrent requests)                                                                                     | `changeStock`                               |
-| Moderation            | Admins can suspend stores/sellers and block products; a blocked product cannot be republished by the seller; all moderation is audited                                                        | `store.service.ts`, `moderateProduct`       |
-| Query injection       | `sanitizeFilter` on globally; text search uses `$text` (no user regex); operator-shaped query keys (`type[$ne]=`) are dropped by Zod (tested)                                                 | `db.ts`, `searchProducts`                   |
-| Secret redaction      | `apiSecret` / `api_secret` added to log redaction                                                                                                                                             | `config/logger.ts`                          |
+| Area                  | Control                                                                                                                                                                                            | Where                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Upload type           | The real type is detected from the file's bytes (`file-type`); the file name and the client's `Content-Type` are ignored. Images: JPEG/PNG/WebP. Digital files: PDF/ZIP/EPUB/MP3/MP4/JPEG/PNG      | `storage.service.ts` (`detectFileType`)     |
+| Upload size           | multer memory storage with a hard byte limit (`UPLOAD_IMAGE_MAX_BYTES` 5 MB, `UPLOAD_FILE_MAX_BYTES` 10 MB), one file per request, `413` over the limit                                            | `upload.middleware.ts`                      |
+| Upload order          | Upload routes check login, permission and ownership before the body is read, and are mounted before the JSON-only middleware                                                                       | `upload.routes.ts`, `app.ts`                |
+| Private digital files | Stored as Cloudinary `raw` + `private`: no public URL exists. The storage id is never returned by the API                                                                                          | `storage.service.ts`, `toPublicProduct`     |
+| Download links        | Signed locally, expire after `DOWNLOAD_URL_TTL_SECONDS` (300 s), `Cache-Control: no-store`. Sellers get them for their own files; buyers only for paid orders, within the download limit (Phase 5) | `getDigitalDownloadUrl`                     |
+| File names            | Paths, control characters and `<>:"/\|?*` removed before a name is stored or used in a download                                                                                                    | `cleanFileName`                             |
+| File integrity        | SHA-256 of every digital file stored with it                                                                                                                                                       | `uploadDigitalFile`                         |
+| Ownership             | Every seller query filters by `ownerUserId`; another seller's store or product answers `404`, never `403`, so ids cannot be probed                                                                 | `getOwnedStore`, product service            |
+| Seller standing       | Only `APPROVED` sellers can manage stores/products; suspending a seller or store hides everything in one transaction                                                                               | `getApprovedSeller`, `syncSellerVisibility` |
+| Server-side prices    | The cart stores no prices; every read re-prices from the database. Client-sent prices are ignored (tested). Sellers cannot buy from their own store                                                | `cart.service.ts`                           |
+| Stock races           | Conditional atomic updates; stock never goes negative or below reserved (tested with concurrent requests)                                                                                          | `changeStock`                               |
+| Moderation            | Admins can suspend stores/sellers and block products; a blocked product cannot be republished by the seller; all moderation is audited                                                             | `store.service.ts`, `moderateProduct`       |
+| Query injection       | `sanitizeFilter` on globally; text search uses `$text` (no user regex); operator-shaped query keys (`type[$ne]=`) are dropped by Zod (tested)                                                      | `db.ts`, `searchProducts`                   |
+| Secret redaction      | `apiSecret` / `api_secret` added to log redaction                                                                                                                                                  | `config/logger.ts`                          |
 
 ## Checkout and orders (Phase 4)
 
@@ -88,19 +88,43 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 
 ### Known trade-offs (Phase 4)
 
-- **Starting a new checkout cancels the open one.** Phase 5 must refuse this while a payment for the open checkout is in progress.
-- **No idempotency key on `POST /checkout`.** The one-open-checkout rule makes a double submit harmless (the second replaces the first). Idempotency keys arrive with payments (Phase 5).
+- ~~**Starting a new checkout cancels the open one.**~~ Since Phase 5 this is refused while the open checkout's payment is being captured; before that it is safe (nothing can be captured for a closed checkout).
+- **No idempotency key on `POST /checkout`.** The one-open-checkout rule makes a double submit harmless (the second replaces the first). `Idempotency-Key` handling arrives with payment orchestration (Phase 6).
 - **Tax collected at source (TCS) / TDS (194-O)** and GST on the platform commission are not computed yet (ledger, Phase 8).
+
+## Payments (Phase 5)
+
+| Area                    | Control                                                                                                                                                                                                  | Where                                      |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Amount                  | The payment amount is copied from the checkout's immutable totals; the provider order and every authorised amount are compared with it, and a different amount is never captured (tested)                | `startPayment`, `settle`                   |
+| Signature               | HMAC-SHA256 of `order_id\|payment_id` with the key secret, compared in constant time; a forged signature or another order's reply is refused (tested)                                                    | `razorpay.provider.ts`, `verifyPayment`    |
+| Never trust the browser | Even with a valid signature, the outcome comes from fetching the payment from Razorpay; only `CAPTURED` fulfils orders                                                                                   | `verifyPayment`, `fulfil`                  |
+| Manual capture          | Money is captured only while the checkout holds its stock (lock first, capture second); a payment arriving after expiry is not captured and the bank releases it (tested)                                | `captureAndFulfil`                         |
+| Uncertain outcomes      | Timeouts and 5xx are `UNCERTAIN`: never marked failed, the lock stays, reconcile finishes later (tested with a lost capture reply and with the provider down)                                            | `payment-provider.ts`, `expireDueCheckout` |
+| Exactly once            | One payment per checkout (unique index), one provider order (claim), one attempt per provider payment (unique index); fulfilment is conditional, so repeated or concurrent verifies fulfil once (tested) | `payment.service.ts`                       |
+| State machine           | Allowed moves in one table; every change is a conditional update filtered by the allowed source statuses                                                                                                 | `utils/payment-state.ts`                   |
+| Ownership               | Customers only see and act on their own payments (`404` otherwise); listing, inspecting attempts and reconciling any payment need admin permissions (tested)                                             | `payment.routes.ts`                        |
+| Secrets                 | `RAZORPAY_KEY_SECRET` never leaves the server (only the key id is sent to the browser); `keySecret` and `signature` fields are redacted in logs; keys required in production                             | `env.ts`, `config/logger.ts`               |
+| Late money              | A payment captured for a closed checkout (e.g. auto-capture turned on in the dashboard) is flagged `refundRequired` with a `payment.refund_required` outbox event (tested)                               | `fulfil`                                   |
+| Download limits         | Download links only for paid orders; the limit is one atomic update (tested with concurrent clicks)                                                                                                      | `getMyDownloadUrl`                         |
+
+### Known trade-offs (Phase 5)
+
+- **Refunds are not executed yet** (Phase 7): payments flagged `refundRequired` must be refunded by hand from the Razorpay dashboard until then.
+- **No webhooks yet** (Phase 7): recovery relies on the browser's verify call, the customer's reconcile button and the expiry worker's reconcile.
+- **No `Idempotency-Key` header yet** (Phase 6). Payment creation and verification are idempotent by design (one payment per checkout, conditional updates), so retries are already safe.
+- Razorpay's `manual_expiry_period` is set to the checkout TTL + 15 minutes. If Razorpay refuses this value for an account, order creation fails with `503` (visible in the sandbox test).
 
 ## Planned controls
 
-| Phase | Control                                                                                                                                                 |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2 ✅  | Done, see above                                                                                                                                         |
-| 3 ✅  | Done, see above                                                                                                                                         |
-| 4 ✅  | Done, see above                                                                                                                                         |
-| 5–7   | Server-side amount computation only; payment signature verification; raw-body HMAC webhook verification with constant-time comparison; idempotency keys |
-| 10    | Dependency auditing in CI, security review, load testing                                                                                                |
+| Phase | Control                                                                                     |
+| ----- | ------------------------------------------------------------------------------------------- |
+| 2 ✅  | Done, see above                                                                             |
+| 3 ✅  | Done, see above                                                                             |
+| 4 ✅  | Done, see above                                                                             |
+| 5 ✅  | Done, see above                                                                             |
+| 6–7   | Idempotency keys; raw-body HMAC webhook verification with constant-time comparison; refunds |
+| 10    | Dependency auditing in CI, security review, load testing                                    |
 
 ## Never
 

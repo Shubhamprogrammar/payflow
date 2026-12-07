@@ -27,6 +27,14 @@ export default defineConfig({
           fileParallelism: false,
         },
       },
+      {
+        test: {
+          name: "sandbox",
+          // real razorpay test mode, skipped without RAZORPAY_TEST_KEY_ID/SECRET
+          include: ["tests/sandbox/**/*.test.ts"],
+          testTimeout: 30_000,
+        },
+      },
     ],
   },
 });

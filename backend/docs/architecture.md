@@ -92,6 +92,19 @@ Expiry runs in BullMQ (`jobs/checkout-expiry.job.ts`): a delayed `expire` job pe
 
 `createApp` receives `scheduleCheckoutExpiry` (the real queue in `server.ts`, a recorder in tests, a no-op if left out).
 
+### Payments (Phase 5)
+
+The only interface in the codebase: `PaymentProvider` (`services/providers/payment-provider.ts`). `razorpay.provider.ts` implements it over Razorpay's REST API with `fetch` (no SDK) and turns every reply into common types. Errors are `REJECTED` (the provider said no) or `UNCERTAIN` (timeout, network, 5xx, 429, unknown status), and `UNCERTAIN` is never read as a failure. `createApp({ paymentProvider })` takes a fake in tests; `server.ts` builds one provider for the API and the worker (`null` without keys → `503`).
+
+`payment.service.ts`:
+
+1. **start**: one `Payment` per checkout, then one Razorpay order (claimed first so two requests cannot create two), created with **manual capture**.
+2. **verify**: check the signature, then fetch the payment from Razorpay (the browser is never trusted for the outcome) and `settle` it.
+3. **settle → captureAndFulfil**: lock the checkout to this provider payment (transaction), call capture outside any transaction, then `fulfil` in one transaction: payment `CAPTURED`, checkout and orders `PAID`, holds confirmed, bookings confirmed, download grants, bought lines removed from the cart, `payment.captured` outbox event. A capture timeout keeps the lock; a refused capture releases it.
+4. **reconcile**: fetch every payment of the Razorpay order and settle each (successes first). Used by the customer, admins and the expiry worker.
+
+The expiry worker now calls `expireDueCheckout`: if a payment was started it reconciles first, so a customer who paid but whose browser never came back still gets their order. If Razorpay cannot be reached the checkout still expires, which is safe because nothing is captured for a closed checkout and Razorpay releases uncaptured authorisations by itself.
+
 ## Repository layout: two independent apps
 
 The repository root contains only `backend/` and `frontend/`. Each has its own `package.json`, lockfile, `node_modules`, TypeScript, ESLint and Prettier config, and is installed, run, tested and deployed from its own folder. **Nothing is shared at build time.**

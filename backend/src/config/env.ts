@@ -102,6 +102,18 @@ const envSchema = z.object({
   DEFAULT_COMMISSION_BPS: z.coerce.number().int().min(0).max(5_000).default(1_000),
   // run the background job workers (bullmq) inside this api process
   RUN_WORKERS: booleanString.default(true),
+
+  // payments (razorpay). without the keys, payment endpoints answer 503 (dev/test only).
+  RAZORPAY_KEY_ID: z
+    .string()
+    .regex(
+      /^rzp_(test|live)_[A-Za-z0-9]+$/,
+      "RAZORPAY_KEY_ID must look like rzp_test_... or rzp_live_...",
+    )
+    .optional(),
+  RAZORPAY_KEY_SECRET: z.string().min(8).optional(),
+  // how long we wait for the provider; a timeout is "unknown", never "failed"
+  PAYMENT_PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
 });
 
 // reads env variables, checks them and returns one config object
@@ -142,6 +154,12 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
   }
   if (isProduction && cloudinarySet === 0) {
     problems.push("  - CLOUDINARY_CLOUD_NAME: is required in production (uploads would not work)");
+  }
+  if (Boolean(env.RAZORPAY_KEY_ID) !== Boolean(env.RAZORPAY_KEY_SECRET)) {
+    problems.push("  - RAZORPAY_*: set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or neither");
+  }
+  if (isProduction && !env.RAZORPAY_KEY_ID) {
+    problems.push("  - RAZORPAY_KEY_ID: is required in production (nobody could pay)");
   }
   if (env.REFRESH_COOKIE_SAME_SITE === "none" && !cookieSecure) {
     problems.push("  - REFRESH_COOKIE_SECURE: must be true when REFRESH_COOKIE_SAME_SITE=none");
@@ -219,6 +237,13 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
       defaultCommissionBps: env.DEFAULT_COMMISSION_BPS,
     },
     jobs: { runWorkers: env.RUN_WORKERS },
+    payments: {
+      razorpay:
+        env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET
+          ? { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }
+          : undefined,
+      providerTimeoutMs: env.PAYMENT_PROVIDER_TIMEOUT_MS,
+    },
   };
 };
 

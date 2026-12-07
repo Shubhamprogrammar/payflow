@@ -1,7 +1,11 @@
 import { Queue, Worker } from "bullmq";
 import type { Redis } from "ioredis";
 import type { Logger } from "../config/logger.js";
-import { expireCheckout, sweepExpiredCheckouts } from "../services/checkout.service.js";
+import {
+  expireDueCheckout,
+  sweepDueCheckouts,
+  type PaymentDeps,
+} from "../services/payment.service.js";
 
 // releases the stock, slots and coupons of checkouts that were not paid in time.
 //
@@ -10,6 +14,8 @@ import { expireCheckout, sweepExpiredCheckouts } from "../services/checkout.serv
 // - "sweep":  every minute, expires anything that is due. it covers jobs that
 //             were never queued (redis was down) or got lost.
 // both are safe to run twice: expiring an already closed checkout does nothing.
+// if a payment was started, the provider is asked first (the customer may have
+// paid): a paid checkout is fulfilled instead of expired.
 
 export const CHECKOUT_EXPIRY_QUEUE = "checkout-expiry";
 // tests pass their own prefix so they never touch a real queue
@@ -53,14 +59,15 @@ export const startCheckoutExpiryWorker = async (
   queue: Queue<ExpireJobData>,
   connection: Redis,
   logger: Logger,
+  paymentDeps: PaymentDeps,
 ) => {
   await queue.upsertJobScheduler("sweep", { every: SWEEP_EVERY_MS }, { name: "sweep" });
 
   const worker = new Worker<ExpireJobData>(
     CHECKOUT_EXPIRY_QUEUE,
     async (job) => {
-      if (job.name === "sweep") return { expired: await sweepExpiredCheckouts() };
-      return { expired: await expireCheckout(job.data.checkoutId) };
+      if (job.name === "sweep") return { expired: await sweepDueCheckouts(paymentDeps) };
+      return { expired: await expireDueCheckout(job.data.checkoutId, paymentDeps) };
     },
     // same prefix as the queue, or the worker would watch another queue
     { connection, prefix: queue.opts.prefix ?? DEFAULT_PREFIX, concurrency: 5 },

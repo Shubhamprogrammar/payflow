@@ -54,6 +54,7 @@ const orderSchema = new Schema(
     shippingAddress: { type: shippingAddressSchema, default: null, immutable: true },
     totals: { type: totalsSchema, required: true, immutable: true },
     closedAt: { type: Date, default: null },
+    paidAt: { type: Date, default: null },
   },
   { timestamps: true, strict: true },
 );

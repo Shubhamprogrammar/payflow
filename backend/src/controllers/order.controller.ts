@@ -1,7 +1,9 @@
 import type { Request, Response } from "express";
 import { getAuth } from "../middlewares/auth.middleware.js";
+import type { MarketplaceDeps } from "../services/store.service.js";
 import {
   adminOrdersQuerySchema,
+  getMyDownloadUrl,
   getMyOrder,
   getOrderForAdmin,
   getSellingOrder,
@@ -9,6 +11,7 @@ import {
   listMyOrders,
   listSellingOrders,
   myOrdersQuerySchema,
+  orderItemParamsSchema,
   orderParamsSchema,
   sellingOrdersQuerySchema,
 } from "../services/order.service.js";
@@ -53,3 +56,10 @@ export const getOne = async (req: Request, res: Response) => {
   const { params } = validateRequest(req, { params: orderParamsSchema });
   sendSuccess(res, 200, await getOrderForAdmin(params.id));
 };
+
+// GET /orders/mine/:id/items/:itemId/download (a paid digital item)
+export const createDownloadController =
+  (deps: MarketplaceDeps) => async (req: Request, res: Response) => {
+    const { params } = validateRequest(req, { params: orderItemParamsSchema });
+    sendSuccess(res, 200, await getMyDownloadUrl(getAuth(res).id, params.id, params.itemId, deps));
+  };

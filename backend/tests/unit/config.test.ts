@@ -13,6 +13,8 @@ const prodExtras = {
   CLOUDINARY_CLOUD_NAME: "demo",
   CLOUDINARY_API_KEY: "123",
   CLOUDINARY_API_SECRET: "abc",
+  RAZORPAY_KEY_ID: "rzp_live_abc123",
+  RAZORPAY_KEY_SECRET: "live-secret",
 };
 
 describe("loadConfig", () => {
@@ -76,6 +78,10 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ ...base, NODE_ENV: "production", SMTP_HOST: "smtp.example.com" }),
     ).toThrow(/CLOUDINARY_CLOUD_NAME/);
+    const noRazorpay = { ...prodExtras, RAZORPAY_KEY_ID: "", RAZORPAY_KEY_SECRET: "" };
+    expect(() => loadConfig({ ...base, NODE_ENV: "production", ...noRazorpay })).toThrow(
+      /RAZORPAY_KEY_ID/,
+    );
     // half-configured cloudinary is a mistake, not "off"
     expect(() => loadConfig({ ...base, CLOUDINARY_CLOUD_NAME: "demo" })).toThrow(/CLOUDINARY_/);
     expect(() => loadConfig({ ...base, REFRESH_COOKIE_SAME_SITE: "none" })).toThrow(
