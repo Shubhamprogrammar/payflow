@@ -52,6 +52,9 @@ const paymentSchema = new Schema(
     failedAt: { type: Date, default: null },
     cancelledAt: { type: Date, default: null },
     lastReconciledAt: { type: Date, default: null },
+    // sum of the succeeded ORDER refunds (phase 7)
+    refundedPaise: { type: Number, required: true, default: 0, min: 0 },
+    refundedAt: { type: Date, default: null },
   },
   { timestamps: true, strict: true },
 );

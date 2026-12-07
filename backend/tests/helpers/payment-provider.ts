@@ -1,15 +1,24 @@
+import { createHmac, randomUUID } from "node:crypto";
 import type { PaymentProviderName } from "../../src/config/constants.js";
 import type {
   PaymentProvider,
   ProviderOrder,
   ProviderPayment,
+  ProviderRefund,
 } from "../../src/services/providers/payment-provider.js";
 import { createProviderError } from "../../src/services/providers/payment-provider.js";
 import {
+  parseRazorpayWebhook,
   RAZORPAY_CAPABILITIES,
   razorpaySignature,
 } from "../../src/services/providers/razorpay.provider.js";
-import { STRIPE_CAPABILITIES } from "../../src/services/providers/stripe.provider.js";
+import {
+  parseStripeWebhook,
+  STRIPE_CAPABILITIES,
+  stripeWebhookSignature,
+} from "../../src/services/providers/stripe.provider.js";
+
+export const FAKE_WEBHOOK_SECRETS = { RAZORPAY: "fake_webhook_secret", STRIPE: "whsec_fake" };
 
 // an in-memory razorpay or stripe: deterministic, and every failure mode can be
 // switched on. `pay` plays the customer in the browser.
@@ -18,13 +27,18 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
   const secret = "fake_key_secret";
   const orders = new Map<string, ProviderOrder>();
   const payments = new Map<string, ProviderPayment>();
-  const calls = { createOrder: 0, capture: 0, fetch: 0, cancel: 0 };
+  const refunds = new Map<string, ProviderRefund>();
+  const calls = { createOrder: 0, capture: 0, fetch: 0, cancel: 0, refund: 0 };
   const behaviour = {
     createOrder: "ok" as "ok" | "timeout" | "reject",
     // ok | timeout (nothing happened) | lost-reply (it worked, the answer got lost) | reject
     capture: "ok" as "ok" | "timeout" | "lost-reply" | "reject",
     // down = every read (and cancel) times out
     reads: "ok" as "ok" | "down",
+    // ok | timeout (nothing happened) | lost-reply (refunded, the answer got lost) | reject
+    refund: "ok" as "ok" | "timeout" | "lost-reply" | "reject",
+    // the status a new refund gets (PENDING = settles later, see settleRefund)
+    refundStatus: "PROCESSED" as ProviderRefund["status"],
   };
   let counter = 0;
   const nextId = (prefix: string) => {
@@ -108,8 +122,120 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
     // stripe has no browser signature
     verifyPayment: ({ orderId, paymentId, signature }) =>
       Promise.resolve(!isStripe && signature === razorpaySignature(orderId, paymentId, secret)),
-    createRefund: () => Promise.reject(rejected("not yet")),
-    fetchRefund: () => Promise.reject(rejected("not yet")),
+    createRefund: (input) => {
+      calls.refund += 1;
+      if (behaviour.refund === "timeout") return Promise.reject(uncertain());
+      if (behaviour.refund === "reject") return Promise.reject(rejected("Refund not allowed"));
+      const payment = payments.get(input.paymentId);
+      if (!payment || (payment.status !== "CAPTURED" && payment.status !== "REFUNDED")) {
+        return Promise.reject(rejected("Payment is not captured"));
+      }
+      const already = [...refunds.values()]
+        .filter((r) => r.paymentId === input.paymentId && r.status !== "FAILED")
+        .reduce((sum, r) => sum + r.amountPaise, 0);
+      if (already + input.amountPaise > payment.amountPaise) {
+        return Promise.reject(rejected("The refund amount is more than what is left"));
+      }
+      const refund: ProviderRefund = {
+        id: nextId(isStripe ? "re" : "rfnd"),
+        paymentId: input.paymentId,
+        amountPaise: input.amountPaise,
+        status: behaviour.refundStatus,
+        receipt: input.receipt,
+      };
+      refunds.set(refund.id, refund);
+      markRefunded(input.paymentId);
+      if (behaviour.refund === "lost-reply") return Promise.reject(uncertain());
+      return Promise.resolve({ ...refund });
+    },
+    fetchRefund: (refundId) => {
+      readable();
+      const refund = refunds.get(refundId);
+      return refund ? Promise.resolve({ ...refund }) : Promise.reject(rejected("no such refund"));
+    },
+    fetchPaymentRefunds: (paymentId) => {
+      readable();
+      return Promise.resolve(
+        [...refunds.values()].filter((r) => r.paymentId === paymentId).map((r) => ({ ...r })),
+      );
+    },
+    // the real parsers, so tests exercise the real signature checks
+    parseWebhook: (input) =>
+      isStripe
+        ? parseStripeWebhook(input, FAKE_WEBHOOK_SECRETS.STRIPE)
+        : parseRazorpayWebhook(input, FAKE_WEBHOOK_SECRETS.RAZORPAY),
+  };
+
+  // like razorpay: a payment shows "refunded" once every paisa went back.
+  // (used by the provider above only when called, so defining it here is fine)
+  const markRefunded = (paymentId: string) => {
+    const payment = payments.get(paymentId);
+    if (!payment) return;
+    const done = [...refunds.values()]
+      .filter((r) => r.paymentId === paymentId && r.status === "PROCESSED")
+      .reduce((sum, r) => sum + r.amountPaise, 0);
+    if (done >= payment.amountPaise) payment.status = "REFUNDED";
+  };
+
+  // the provider finishes (or fails) a pending refund
+  const settleRefund = (refundId: string, status: ProviderRefund["status"]) => {
+    const refund = refunds.get(refundId);
+    if (!refund) throw new Error(`unknown refund ${refundId}`);
+    refund.status = status;
+    markRefunded(refund.paymentId);
+    return { ...refund };
+  };
+
+  // a signed webhook as this provider would send it: { body, headers }
+  const webhook = (
+    type: string,
+    ids: { orderId?: string; paymentId?: string; refundId?: string; receipt?: string },
+    options: { eventId?: string; at?: Date; secret?: string } = {},
+  ) => {
+    const at = options.at ?? new Date();
+    const seconds = Math.floor(at.getTime() / 1000);
+    const eventId = options.eventId ?? (isStripe ? `evt_${randomUUID()}` : randomUUID());
+    if (isStripe) {
+      const object = type.startsWith("refund.")
+        ? {
+            id: ids.refundId,
+            object: "refund",
+            charge: ids.paymentId,
+            metadata: { receipt: ids.receipt },
+          }
+        : type.startsWith("payment_intent.")
+          ? { id: ids.orderId, object: "payment_intent" }
+          : { id: ids.paymentId, object: "charge", payment_intent: ids.orderId };
+      const body = JSON.stringify({ id: eventId, type, created: seconds, data: { object } });
+      const signature = stripeWebhookSignature(
+        options.secret ?? FAKE_WEBHOOK_SECRETS.STRIPE,
+        seconds,
+        Buffer.from(body),
+      );
+      return { body, headers: { "stripe-signature": `t=${String(seconds)},v1=${signature}` } };
+    }
+    const body = JSON.stringify({
+      entity: "event",
+      event: type,
+      created_at: seconds,
+      payload: {
+        payment: { entity: { id: ids.paymentId, order_id: ids.orderId ?? null } },
+        ...(ids.refundId
+          ? {
+              refund: {
+                entity: { id: ids.refundId, payment_id: ids.paymentId, receipt: ids.receipt },
+              },
+            }
+          : {}),
+      },
+    });
+    const signature = createHmac("sha256", options.secret ?? FAKE_WEBHOOK_SECRETS.RAZORPAY)
+      .update(body)
+      .digest("hex");
+    return {
+      body,
+      headers: { "x-razorpay-signature": signature, "x-razorpay-event-id": eventId },
+    };
   };
 
   // the customer pays in the provider's window
@@ -140,5 +266,5 @@ export const createFakeProvider = (name: PaymentProviderName = "RAZORPAY") => {
     };
   };
 
-  return { provider, behaviour, calls, pay, payments, orders };
+  return { provider, behaviour, calls, pay, payments, orders, refunds, settleRefund, webhook };
 };

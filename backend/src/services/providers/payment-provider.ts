@@ -58,6 +58,8 @@ export interface VerifyPaymentInput {
 export interface CreateRefundInput {
   paymentId: string;
   amountPaise: number;
+  // our refund id, saved on the provider side: after a lost reply we find the
+  // refund again by it instead of refunding twice
   receipt: string;
   notes: Record<string, string>;
   idempotencyKey: string;
@@ -68,7 +70,36 @@ export interface ProviderRefund {
   paymentId: string;
   amountPaise: number;
   status: "PENDING" | "PROCESSED" | "FAILED";
+  // the receipt we sent (null for refunds made in the provider's dashboard)
+  receipt: string | null;
 }
+
+// a webhook as it arrived: the exact bytes (signatures cover them) and the headers
+export interface WebhookInput {
+  rawBody: Buffer;
+  header: (name: string) => string | undefined;
+  now: Date;
+}
+
+// what a webhook is about. only ids: the processor always asks the provider for
+// the current state, so events arriving late or out of order cannot undo anything.
+export interface ProviderWebhookEvent {
+  // the provider's event id, used to drop duplicates
+  id: string;
+  // the provider's own event name, e.g. payment.captured or charge.refunded
+  type: string;
+  occurredAt: Date;
+  object: "PAYMENT" | "REFUND" | "OTHER";
+  providerOrderId: string | null;
+  providerPaymentId: string | null;
+  providerRefundId: string | null;
+  // our refund id when the provider echoes it back
+  refundReceipt: string | null;
+}
+
+export type WebhookParseResult =
+  | { ok: true; event: ProviderWebhookEvent }
+  | { ok: false; reason: "NOT_CONFIGURED" | "BAD_SIGNATURE" | "MALFORMED" };
 
 export interface PaymentProvider {
   name: PaymentProviderName;
@@ -94,6 +125,10 @@ export interface PaymentProvider {
   verifyPayment: (input: VerifyPaymentInput) => Promise<boolean>;
   createRefund: (input: CreateRefundInput) => Promise<ProviderRefund>;
   fetchRefund: (refundId: string) => Promise<ProviderRefund>;
+  // every refund made on one payment (used to find a refund whose reply was lost)
+  fetchPaymentRefunds: (paymentId: string) => Promise<ProviderRefund[]>;
+  // checks the signature and reads the event. local work only, no provider call.
+  parseWebhook: (input: WebhookInput) => WebhookParseResult;
 }
 
 // REJECTED:  the provider answered and said no. safe to treat as "did not happen".

@@ -115,6 +115,12 @@ The expiry worker now calls `expireDueCheckout`: if a payment was started it rec
 - **Idempotency**: `middlewares/idempotency.middleware.ts` + `services/idempotency.service.ts`; stores the first final answer before sending it, frees the key on `5xx`/`409`/`429`.
 - **Recovery**: the checkout-expiry queue also runs a `reconcile-payments` job every 2 minutes (`reconcileStuckPayments`).
 
+### Webhooks and refunds (Phase 7)
+
+- **Webhooks** ([webhook-flow.md](webhook-flow.md)): `POST /webhooks/:provider` is mounted in `app.ts` before `express.json()` and the rate limiter (raw body). The adapter checks the signature (`parseWebhook`, part of `PaymentProvider`), `webhook.service` saves the event to the `webhookEvents` inbox and queues it, and `jobs/webhook.job.ts` processes it by calling the same `reconcilePayment` / `syncRefund` code as everything else. Events are triggers, never the source of truth.
+- **Refunds** ([refund-engine.md](refund-engine.md)): `refund.service` (request → approve → send → succeed/fail), amounts reserved on the order with a conditional `$inc`, provider calls outside transactions, success applied in one transaction (order, payment, downloads, stock, outbox). `jobs/refund.job.ts` re-sends, re-checks and creates recovery refunds every 2 minutes. `PaymentProvider` gained `fetchPaymentRefunds` (find a refund by our receipt after a lost reply).
+- `server.ts` now runs three queues and workers: `checkout-expiry`, `webhooks`, `refunds` (all inside the API process when `RUN_WORKERS=true`). `createApp({ enqueueWebhook })` takes a fake in tests.
+
 ## Repository layout: two independent apps
 
 The repository root contains only `backend/` and `frontend/`. Each has its own `package.json`, lockfile, `node_modules`, TypeScript, ESLint and Prettier config, and is installed, run, tested and deployed from its own folder. **Nothing is shared at build time.**

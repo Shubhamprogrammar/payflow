@@ -130,6 +130,16 @@ const envSchema = z.object({
   PROVIDER_COOLDOWN_SECONDS: z.coerce.number().int().min(5).max(3_600).default(60),
   // how long an Idempotency-Key and its stored response are kept
   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+
+  // webhooks (phase 7): the secrets set in each provider's dashboard. without one,
+  // that provider's webhook endpoint answers 503 (reconcile still works).
+  RAZORPAY_WEBHOOK_SECRET: z.string().min(8).max(256).optional(),
+  STRIPE_WEBHOOK_SECRET: z
+    .string()
+    .regex(/^whsec_[A-Za-z0-9]+$/, "STRIPE_WEBHOOK_SECRET must look like whsec_...")
+    .optional(),
+  // customers can ask for a refund this many days after paying (admins any time)
+  REFUND_WINDOW_DAYS: z.coerce.number().int().min(1).max(365).default(30),
 });
 
 // reads env variables, checks them and returns one config object
@@ -279,8 +289,13 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
         failureThreshold: env.PROVIDER_FAILURE_THRESHOLD,
         cooldownSeconds: env.PROVIDER_COOLDOWN_SECONDS,
       },
+      webhookSecrets: {
+        razorpay: env.RAZORPAY_WEBHOOK_SECRET,
+        stripe: env.STRIPE_WEBHOOK_SECRET,
+      },
     },
     idempotency: { ttlHours: env.IDEMPOTENCY_TTL_HOURS },
+    refunds: { windowDays: env.REFUND_WINDOW_DAYS },
   };
 };
 

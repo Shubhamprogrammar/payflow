@@ -313,7 +313,8 @@ export interface Cart {
 // recompute what will be charged.
 
 export type CheckoutStatus = "PENDING_PAYMENT" | "PAID" | "EXPIRED" | "CANCELLED";
-export type OrderStatus = "PENDING_PAYMENT" | "PAID" | "EXPIRED" | "CANCELLED";
+export type OrderStatus =
+  "PENDING_PAYMENT" | "PAID" | "EXPIRED" | "CANCELLED" | "PARTIALLY_REFUNDED" | "REFUNDED";
 export type CouponKind = "PERCENT" | "FLAT";
 export type CommissionScope = "GLOBAL" | "CATEGORY" | "SELLER";
 
@@ -389,6 +390,10 @@ export interface CustomerOrder {
   readonly createdAt: string;
   readonly closedAt: string | null;
   readonly paidAt: string | null;
+  // refunds: done, and asked for but not finished yet
+  readonly refundedPaise: number;
+  readonly refundPendingPaise: number;
+  readonly refundedAt: string | null;
 }
 
 // GET /orders/selling and the admin order endpoints
@@ -479,6 +484,8 @@ export interface Payment {
   readonly capturedAt: string | null;
   readonly failedAt: string | null;
   readonly cancelledAt: string | null;
+  readonly refundedPaise: number;
+  readonly refundedAt: string | null;
   readonly createdAt: string;
 }
 
@@ -597,4 +604,92 @@ export interface DownloadLink {
   readonly expiresAt: string;
   readonly downloadsUsed: number;
   readonly downloadLimit: number | null;
+}
+
+// ---------- refunds and webhooks (phase 7) ----------
+
+export type RefundStatus =
+  "REQUESTED" | "APPROVED" | "REJECTED" | "CANCELLED" | "PROCESSING" | "SUCCEEDED" | "FAILED";
+
+export type RefundReason =
+  | "CHANGED_MIND"
+  | "DAMAGED_OR_DEFECTIVE"
+  | "NOT_AS_DESCRIBED"
+  | "NOT_RECEIVED"
+  | "SERVICE_ISSUE"
+  | "DUPLICATE_PAYMENT"
+  | "OTHER"
+  | "PAYMENT_RECOVERY";
+
+// POST /refunds and POST /refunds/issue (both need an Idempotency-Key header)
+export interface RefundRequest {
+  readonly orderId: string;
+  // leave out to refund everything that is left on the order
+  readonly amountPaise?: number;
+  readonly reason: Exclude<RefundReason, "PAYMENT_RECOVERY">;
+  readonly note?: string;
+}
+
+export interface Refund {
+  readonly id: string;
+  readonly kind: "ORDER" | "RECOVERY";
+  readonly orderId: string | null;
+  readonly paymentId: string;
+  readonly checkoutId: string;
+  readonly storeId: string | null;
+  readonly amountPaise: number;
+  readonly currency: string;
+  readonly reason: RefundReason;
+  readonly note: string | null;
+  readonly status: RefundStatus;
+  readonly decisionNote: string | null;
+  readonly decidedAt: string | null;
+  readonly succeededAt: string | null;
+  readonly failedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+// GET /refunds/selling, POST /refunds/:id/approve|reject (seller)
+export interface SellerRefund extends Refund {
+  readonly customerId: string;
+  readonly commissionReversalPaise: number | null;
+  readonly sellerAdjustmentPaise: number | null;
+}
+
+// admin refund endpoints
+export interface AdminRefund extends SellerRefund {
+  readonly sellerId: string | null;
+  readonly attemptId: string | null;
+  readonly provider: PaymentProviderName;
+  readonly providerPaymentId: string;
+  readonly providerRefundId: string | null;
+  readonly providerStatus: "PENDING" | "PROCESSED" | "FAILED" | null;
+  readonly requestedBy: string | null;
+  readonly decidedBy: string | null;
+  readonly submitAttempts: number;
+  readonly lastSubmittedAt: string | null;
+  readonly lastSyncedAt: string | null;
+  readonly lastError: { readonly code: string | null; readonly description: string | null } | null;
+}
+
+// GET /webhook-events (admin)
+export interface WebhookEvent {
+  readonly id: string;
+  readonly provider: PaymentProviderName;
+  readonly eventId: string;
+  readonly type: string;
+  readonly object: "PAYMENT" | "REFUND" | "OTHER";
+  readonly providerOrderId: string | null;
+  readonly providerPaymentId: string | null;
+  readonly providerRefundId: string | null;
+  readonly status: "RECEIVED" | "PROCESSED" | "IGNORED" | "DEAD";
+  readonly duplicates: number;
+  readonly attempts: number;
+  readonly replays: number;
+  readonly lastError: string | null;
+  readonly result: string | null;
+  readonly occurredAt: string;
+  readonly receivedAt: string;
+  readonly processedAt: string | null;
 }

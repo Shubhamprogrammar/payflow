@@ -2,6 +2,120 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 7: Webhooks and refunds ✅ (2026-12-07)
+
+### Completed tasks
+
+- **Webhook ingestion** (`POST /webhooks/razorpay`, `/webhooks/stripe`):
+  - Raw-body routes, mounted before `express.json()` and the rate limit.
+  - Signatures are checked inside each adapter (`parseWebhook`). Razorpay uses an HMAC of the body. Stripe uses `t.body` with a 5-minute replay window.
+  - Events are saved to the `webhookEvents` inbox before the `200`. The unique `{ provider, eventId }` index removes duplicates. Only ids are stored, never the provider's payload.
+- **Background processing** (`jobs/webhook.job.ts`):
+  - BullMQ with 8 retries and exponential backoff.
+  - **Dead-letter:** an event still failing after the last retry becomes `DEAD`.
+  - A sweep re-queues events that were never queued.
+  - Admin replay is audited.
+  - Each event shows its processing status, attempts, last error and result.
+- **Out-of-order safety:** events are triggers only. The worker re-reads the payment or refund from the provider and applies the existing idempotent, forward-only updates.
+- **Refund engine** (`refund.service.ts`, [refund-engine.md](refund-engine.md)):
+  - Full and partial refunds, several partial refunds per order, a reason and a note.
+  - **Approval workflow:** the customer asks, then the store's seller or an admin approves or rejects. Admins can also refund directly. Customers can cancel while the request is undecided.
+  - **Statuses:** `REQUESTED → APPROVED → PROCESSING → SUCCEEDED / FAILED`, with `REJECTED` and `CANCELLED` before approval.
+  - **Over-refund protection:** the amount is reserved on the order with a conditional `$inc`, so the total can't be exceeded, even with concurrent requests.
+  - The provider refund carries our refund id as its receipt.
+  - **Retries:** "no answer" leaves the refund `PROCESSING`. It is found again by receipt, or re-sent after 2 minutes. A refused refund becomes `FAILED`, and an admin can retry it.
+  - Refund webhooks finish pending refunds.
+- **On success:**
+  - **Order and payment:** both become `PARTIALLY_REFUNDED`, or `REFUNDED` once everything is back.
+  - **Full refund:** downloads are revoked and physical stock is restocked. Bookings are left as they are, by your decision.
+  - **Commission reversal and seller adjustment:** calculated with cumulative rounding, so the parts add up to the order's commission exactly. They are stored on the refund and sent in a `refund.succeeded` outbox event for the Phase 8 ledger.
+- **Recovery refunds:** money captured for a checkout that had already closed, or on an abandoned order, is refunded automatically by the refund job, once per attempt.
+- **Bug fixed (from Phase 5):** reconciling a partly refunded payment used to send it through `fulfil`, which found the checkout already `PAID` and flagged the payment as "captured for a closed checkout". That would have led to a second, wrong refund. `fulfil` now recognises a payment it already captured, whatever its status, and `settle` leaves `REFUNDED` tries to the refund engine.
+- **Config:** `RAZORPAY_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET`, `REFUND_WINDOW_DAYS`.
+- **Permissions:** `refunds:request` (customer, seller), `refunds:review` (seller, admin), `refunds:manage` and `webhooks:manage` (admin).
+- **Docs:**
+  - New: `webhook-flow.md`, `refund-engine.md`.
+  - Added now because Phases 5 and 6 missed them: `payment-lifecycle.md`, `payment-orchestration.md`, `idempotency.md`.
+  - Updated: API spec, database design, security, architecture, deployment, README, `.env.example`, `docker-compose.yml`, `frontend/types/api.ts`.
+
+### Files
+
+- Created:
+  - `src/models/{refund,webhook-event}.model.ts`
+  - `src/services/{refund,webhook}.service.ts`
+  - `src/controllers/{refund,webhook}.controller.ts`
+  - `src/routes/{refund,webhook}.routes.ts`
+  - `src/jobs/{refund,webhook}.job.ts`
+  - `src/utils/refund-split.ts`
+  - `tests/helpers/paid-order.ts`
+  - `tests/unit/webhooks-refunds.test.ts`
+  - `tests/integration/{refunds,webhooks}.test.ts`
+  - the five docs above
+- Modified:
+  - `src/app.ts`, `src/server.ts`
+  - `src/config/{constants,env,logger}.ts`
+  - `src/models/{order,payment,payment-attempt,download-grant}.model.ts`
+  - `src/services/{payment,payment-provider,order}.service.ts`
+  - `src/services/providers/{payment-provider,razorpay.provider,stripe.provider}.ts`
+  - `src/utils/payment-state.ts`
+  - `tests/helpers/payment-provider.ts` (refunds and signed webhooks in the fake)
+  - `tests/unit/payments.test.ts`
+  - docs, README, `.env.example`, `docker-compose.yml`, `frontend/types/api.ts`
+
+### Tests executed (2026-12-07)
+
+| Check                                                   | Result                                                                                                                                                                                           |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                                                                                                                                                            |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380 npm test`        | ✅ 332 passed, 3 skipped (sandbox, no Razorpay test keys), 25 files                                                                                                                              |
+| `refunds.test.ts` + `webhooks.test.ts` run 3 times      | ✅ 23 / 23 each time                                                                                                                                                                             |
+| Frontend `tsc --noEmit` and `eslint types/api.ts`       | ✅                                                                                                                                                                                               |
+| Built server against Compose MongoDB/Redis (port 4100)  | ✅ ready, 3 workers in-process, webhook endpoints answer `404` without provider keys and `400` for unknown providers, `/refunds` and `/webhook-events` answer `401` without auth, clean shutdown |
+
+New tests: 34 in total, 11 unit and 23 integration.
+
+- **Unit:**
+  - Razorpay and Stripe webhook signatures: valid, wrong key, changed body, missing, too old, rotated secrets, malformed
+  - event mapping
+  - Stripe refund listing
+  - the refund split adding up exactly, including large amounts
+  - config and permissions
+- **Integration, refunds:**
+  - partial refund, then the remainder: order, payment, stock, split, and reconcile without a false flag
+  - downloads revoked on a full refund
+  - over-refunding
+  - **5 concurrent partial refunds:** exactly 2 accepted
+  - an idempotent replay
+  - reject and cancel freeing the amount
+  - ownership and permissions
+  - the refund window
+  - unpaid orders
+  - **refund retry:** after a timeout the refund is re-sent once, at the right time
+  - a lost reply found by receipt, with no second refund
+  - provider refusal → `FAILED` → admin retry
+  - a pending refund while the provider is down, then synced
+  - an automatic recovery refund, created once
+- **Integration, webhooks:**
+  - bad signatures stored nowhere
+  - `503` without a secret
+  - a payment captured from a webhook when the browser never came back
+  - **duplicate webhook events:** stored once and acted on once, even with two workers
+  - **out-of-order webhook events:** an older `failed` after `captured`; refund events in reverse order
+  - events that aren't ours ignored
+  - Stripe signing and replay rejection
+  - **failure recovery:** retry → sweep → `DEAD` → admin replay → processed
+  - admin-only inbox
+
+### Known issues / next
+
+- **Capture called twice (harmless):** two workers settling the same authorisation at the same moment can both send the capture call. The provider captures once and refuses or replays the second, and fulfilment runs once. This is tested, and the behaviour dates from Phase 5.
+- **Razorpay refunds and lost replies:** Razorpay refunds have no idempotency key, so a lost reply relies on finding the refund by receipt before any re-send. See security.md, "Known trade-offs (Phase 7)".
+- **No ledger yet:** commission reversal and seller adjustment are calculated and sent in an outbox event, but nothing posts them to a ledger yet. The Phase 8 double-entry ledger will consume them.
+- **Deferred:** notifications. Outbox events for payments and refunds are waiting for a consumer.
+- **No sandbox tests:** there are none yet for Stripe or for webhooks against the real providers.
+
+**Next recommended milestone:** Phase 8, the financial engine (double-entry ledger, posting journals from `payment.captured` and `refund.succeeded`).
+
 ## Phase 6: Payment orchestration ✅ (2026-12-07)
 
 ### Completed tasks

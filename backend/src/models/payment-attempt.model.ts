@@ -25,6 +25,8 @@ const paymentAttemptSchema = new Schema(
     notCapturedReason: { type: String, default: null },
     // money was taken for a checkout that had already closed: must be refunded (phase 7)
     refundRequired: { type: Boolean, default: false },
+    // the RECOVERY refund made for it (phase 7)
+    refundId: { type: Schema.Types.ObjectId, ref: "Refund", default: null },
     lastSyncedAt: { type: Date, required: true },
   },
   { timestamps: true, strict: true, collection: "paymentAttempts" },

@@ -13,6 +13,8 @@ const downloadGrantSchema = new Schema(
     downloadLimit: { type: Number, default: null, immutable: true },
     downloadsUsed: { type: Number, required: true, default: 0, min: 0 },
     lastDownloadedAt: { type: Date, default: null },
+    // set when the order is fully refunded: no more downloads
+    revokedAt: { type: Date, default: null },
   },
   { timestamps: true, strict: true, collection: "downloadGrants" },
 );

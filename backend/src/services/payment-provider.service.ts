@@ -51,11 +51,20 @@ const DEFAULT_PRIORITY: Record<PaymentProviderName, number> = { RAZORPAY: 10, ST
 export const createPaymentProviders = (config: AppConfig): PaymentProvider[] => {
   const providers: PaymentProvider[] = [];
   const timeoutMs = config.payments.providerTimeoutMs;
+  const secrets = config.payments.webhookSecrets;
   if (config.payments.razorpay) {
-    providers.push(createRazorpayProvider({ ...config.payments.razorpay, timeoutMs }));
+    providers.push(
+      createRazorpayProvider({
+        ...config.payments.razorpay,
+        timeoutMs,
+        webhookSecret: secrets.razorpay,
+      }),
+    );
   }
   if (config.payments.stripe) {
-    providers.push(createStripeProvider({ ...config.payments.stripe, timeoutMs }));
+    providers.push(
+      createStripeProvider({ ...config.payments.stripe, timeoutMs, webhookSecret: secrets.stripe }),
+    );
   }
   return providers;
 };
@@ -126,7 +135,8 @@ export const recordProviderResult = async (
   }
 };
 
-// every call to the provider reports how it went (verifyPayment is local maths)
+// every call to the provider reports how it went (verifyPayment and parseWebhook
+// are local maths)
 export const withHealthTracking = (
   provider: PaymentProvider,
   record: (error: unknown) => Promise<void>,
@@ -153,6 +163,7 @@ export const withHealthTracking = (
     capturePayment: track(provider.capturePayment),
     createRefund: track(provider.createRefund),
     fetchRefund: track(provider.fetchRefund),
+    fetchPaymentRefunds: track(provider.fetchPaymentRefunds),
   };
 };
 

@@ -55,6 +55,12 @@ const orderSchema = new Schema(
     totals: { type: totalsSchema, required: true, immutable: true },
     closedAt: { type: Date, default: null },
     paidAt: { type: Date, default: null },
+    // refunds (phase 7): pending + refunded can never pass totals.totalPaise.
+    // pending is reserved when a refund is asked for and given back if it is
+    // rejected, cancelled or fails.
+    refundPendingPaise: { type: Number, required: true, default: 0, min: 0 },
+    refundedPaise: { type: Number, required: true, default: 0, min: 0 },
+    refundedAt: { type: Date, default: null },
   },
   { timestamps: true, strict: true },
 );

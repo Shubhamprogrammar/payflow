@@ -133,17 +133,37 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 - The circuit breaker is shared through MongoDB, so a provider outage costs one database write per failed call; healthy calls cost nothing unless the provider was failing.
 - Idempotency covers the HTTP layer; a request killed after the provider call but before the answer is saved frees its key after 60 s, and the retry is still safe because the payment logic itself is idempotent (one payment per checkout, claimed provider orders, provider idempotency keys).
 
+## Webhooks and refunds (Phase 7)
+
+| Area                 | Control                                                                                                                                                                                               | Where                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Webhook authenticity | Signature checked on the raw bytes with the webhook secret, constant-time compare; Stripe signatures older than 5 minutes refused (replay); no secret configured → `503`, never "accept all" (tested) | `parseRazorpayWebhook`, `parseStripeWebhook` |
+| Webhook content      | Never trusted: an event only names a payment/refund; the worker fetches the current state from the provider and applies it with idempotent, forward-only updates (tested out of order and duplicated) | `webhook.service.ts`                         |
+| Durability           | Events are saved before the `200`; unique `{ provider, eventId }`; retries with backoff, `DEAD` list, audited admin replay, sweep for events never queued (tested)                                    | `webhookEvents`, `webhook.job.ts`            |
+| Privacy              | Webhook payloads (email, phone, card details) are not stored, only ids and a body hash; signature headers are redacted in logs                                                                        | `webhook-event.model.ts`, `logger.ts`        |
+| Over-refunding       | `pending + refunded ≤ order total` enforced by one conditional `$inc` in the refund's transaction (tested with 5 concurrent requests); `Idempotency-Key` required on refund creation                  | `refund.service.ts`                          |
+| Double refunds       | Our refund id is the provider receipt; after "no answer" the payment's refunds are listed before anything is sent again, and only after 2 minutes (tested with a lost reply: one refund)              | `syncRefund`                                 |
+| Authorization        | Customers: own orders, within `REFUND_WINDOW_DAYS`. Sellers: approve/reject only their stores' refunds, never their own request. Admins: everything, every decision audited (tested)                  | `refund.routes.ts`, `loadForReview`          |
+| Access revocation    | A fully refunded order loses its downloads (`revokedAt`) (tested)                                                                                                                                     | `completeRefund`, `getMyDownloadUrl`         |
+| Late-money bug fixed | A partly refunded payment is no longer mistaken for "captured for a closed checkout" on reconcile (it would have been flagged for a second refund) (tested)                                           | `fulfil`                                     |
+
+### Known trade-offs (Phase 7)
+
+- Webhook endpoints sit before the per-IP rate limit (providers burst from few IPs); a forged flood costs one HMAC per request. A provider IP allowlist or a separate limit can be added in Phase 10.
+- Razorpay refunds have no idempotency key: a lost reply is handled by listing refunds and matching our receipt, with a 2-minute wait before any re-send. If Razorpay were slower than that to list a new refund, a re-send could happen; Razorpay itself refuses refunds above the captured amount, which caps the damage at what is left on the payment.
+- Refunds do not cancel service bookings (product decision); restocking happens on a full refund without tracking a physical return.
+
 ## Planned controls
 
-| Phase | Control                                                                   |
-| ----- | ------------------------------------------------------------------------- |
-| 2 ✅  | Done, see above                                                           |
-| 3 ✅  | Done, see above                                                           |
-| 4 ✅  | Done, see above                                                           |
-| 5 ✅  | Done, see above                                                           |
-| 6 ✅  | Done, see above                                                           |
-| 7     | Raw-body HMAC webhook verification with constant-time comparison; refunds |
-| 10    | Dependency auditing in CI, security review, load testing                  |
+| Phase | Control                                                  |
+| ----- | -------------------------------------------------------- |
+| 2 ✅  | Done, see above                                          |
+| 3 ✅  | Done, see above                                          |
+| 4 ✅  | Done, see above                                          |
+| 5 ✅  | Done, see above                                          |
+| 6 ✅  | Done, see above                                          |
+| 7 ✅  | Done, see above                                          |
+| 10    | Dependency auditing in CI, security review, load testing |
 
 ## Never
 

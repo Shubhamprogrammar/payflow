@@ -14,6 +14,8 @@ import {
   scheduleCheckoutExpiry,
   startCheckoutExpiryWorker,
 } from "./jobs/checkout-expiry.job.js";
+import { createRefundQueue, startRefundWorker } from "./jobs/refund.job.js";
+import { createWebhookQueue, enqueueWebhook, startWebhookWorker } from "./jobs/webhook.job.js";
 import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
 
 const startServer = async () => {
@@ -34,19 +36,26 @@ const startServer = async () => {
   // background jobs (bullmq) use their own redis connections
   const queueConnection = createQueueConnection(config.redis.url, "payflow-queue");
   const checkoutExpiryQueue = createCheckoutExpiryQueue(queueConnection);
+  const webhookQueue = createWebhookQueue(queueConnection);
+  const refundQueue = createRefundQueue(queueConnection);
   // RUN_WORKERS=false when the workers run in a separate process
   const workerConnection = config.jobs.runWorkers
     ? createQueueConnection(config.redis.url, "payflow-worker")
     : null;
-  const worker = workerConnection
-    ? await startCheckoutExpiryWorker(
-        checkoutExpiryQueue,
-        workerConnection,
-        logger,
-        buildPaymentDeps(config, logger, paymentProviders),
-      )
-    : null;
-  if (worker) logger.info("Background workers started in this process");
+  const workerPaymentDeps = buildPaymentDeps(config, logger, paymentProviders);
+  const workers = workerConnection
+    ? [
+        await startCheckoutExpiryWorker(
+          checkoutExpiryQueue,
+          workerConnection,
+          logger,
+          workerPaymentDeps,
+        ),
+        await startWebhookWorker(webhookQueue, workerConnection, logger, workerPaymentDeps),
+        await startRefundWorker(refundQueue, workerConnection, logger, workerPaymentDeps),
+      ]
+    : [];
+  if (workers.length > 0) logger.info("Background workers started in this process");
 
   // becomes true when we start shutting down, so /health/ready returns 503
   let shuttingDown = false;
@@ -58,6 +67,7 @@ const startServer = async () => {
     authRateLimitStore: createRateLimitStore(redis, "payflow:rl:auth:"),
     scheduleCheckoutExpiry: scheduleCheckoutExpiry(checkoutExpiryQueue),
     paymentProviders,
+    enqueueWebhook: enqueueWebhook(webhookQueue),
     healthChecks: {
       mongodb: checkMongoHealth,
       redis: () => checkRedisHealth(redis),
@@ -107,8 +117,11 @@ const startServer = async () => {
           }),
       ],
       // let a running job finish before closing its connections
-      ["workers", () => worker?.close() ?? Promise.resolve()],
-      ["queues", () => checkoutExpiryQueue.close()],
+      ["workers", () => Promise.all(workers.map((w) => w.close()))],
+      [
+        "queues",
+        () => Promise.all([checkoutExpiryQueue.close(), webhookQueue.close(), refundQueue.close()]),
+      ],
       ["queue redis", () => Promise.all([queueConnection.quit(), workerConnection?.quit()])],
       ["redis", () => redis.quit()],
       ["mongodb", disconnectDB],

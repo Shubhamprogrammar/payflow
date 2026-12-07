@@ -28,6 +28,8 @@ const hiddenFields = [
   "*.clientSecret",
   "*.client_secret",
   "*.razorpay_signature",
+  'req.headers["x-razorpay-signature"]',
+  'req.headers["stripe-signature"]',
   "*.cardNumber",
   "*.cvv",
 ];

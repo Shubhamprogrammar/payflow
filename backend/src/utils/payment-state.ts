@@ -16,7 +16,7 @@ export const PAYMENT_TRANSITIONS: Record<PaymentStatus, readonly PaymentStatus[]
   FAILED: ["PENDING", "AUTHORIZED", "CAPTURED", "CANCELLED"],
   // capture refused for good -> FAILED, and the bank releases the hold
   AUTHORIZED: ["CAPTURED", "FAILED"],
-  // refunds come in phase 7
+  // refunds (phase 7): partial ones keep the status until the last paisa goes back
   CAPTURED: ["PARTIALLY_REFUNDED", "REFUNDED"],
   PARTIALLY_REFUNDED: ["PARTIALLY_REFUNDED", "REFUNDED"],
   CANCELLED: [],

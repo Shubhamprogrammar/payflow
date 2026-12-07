@@ -128,6 +128,8 @@ export const toPaymentResponse = (payment: PaymentDocument) => ({
   capturedAt: iso(payment.capturedAt),
   failedAt: iso(payment.failedAt),
   cancelledAt: iso(payment.cancelledAt),
+  refundedPaise: payment.refundedPaise,
+  refundedAt: iso(payment.refundedAt),
   createdAt: payment.createdAt.toISOString(),
 });
 
@@ -177,7 +179,7 @@ const getProvider = (deps: PaymentDeps, name: PaymentProviderName) => {
 };
 
 // a provider error seen by a request: "not sure" becomes a 503 the client can retry
-const providerFailure = (error: unknown, deps: PaymentDeps) => {
+export const providerFailure = (error: unknown, deps: PaymentDeps) => {
   if (!isProviderError(error)) return error;
   deps.logger.warn(
     { err: error, kind: error.kind, provider: error.provider },
@@ -193,7 +195,7 @@ const providerFailure = (error: unknown, deps: PaymentDeps) => {
   );
 };
 
-const askProvider = async <T>(work: () => Promise<T>, deps: PaymentDeps): Promise<T> => {
+export const askProvider = async <T>(work: () => Promise<T>, deps: PaymentDeps): Promise<T> => {
   try {
     return await work();
   } catch (error) {
@@ -601,9 +603,8 @@ const fulfil = async (payment: PaymentDocument, pp: ProviderPayment): Promise<Ou
   runInTransaction(async (session) => {
     const now = new Date();
     const fresh = await Payment.findById(payment._id, null, { session });
-    if (fresh?.status === "CAPTURED" && fresh.capturedProviderPaymentId === pp.id) {
-      return "CAPTURED";
-    }
+    // already ours: also after a partial refund, when the status has moved on
+    if (fresh?.capturedProviderPaymentId === pp.id) return "CAPTURED";
 
     const rightAmount = pp.amountPaise === payment.amountPaise && pp.currency === payment.currency;
     const checkout = rightAmount
@@ -833,7 +834,7 @@ const settle = async (
       // captured without us (e.g. auto-capture on the account): honour it if we can
       return fulfil(payment, pp);
     case "REFUNDED":
-      // refunds are tracked in phase 7
+      // refunds are tracked by the refund engine (refund.service), not here
       return "IGNORED";
   }
 };

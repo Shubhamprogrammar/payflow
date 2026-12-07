@@ -39,6 +39,7 @@ describe("payment config and permissions", () => {
       stripe: undefined,
       providerTimeoutMs: 10_000,
       health: { failureThreshold: 5, cooldownSeconds: 60 },
+      webhookSecrets: { razorpay: undefined, stripe: undefined },
     });
     expect(
       testConfig({ RAZORPAY_KEY_ID: "rzp_test_abc123", RAZORPAY_KEY_SECRET: "secret-123" }).payments
@@ -209,7 +210,13 @@ describe("razorpay adapter", () => {
 
   it("creates and reads refunds", async () => {
     const { provider, calls } = setup(() =>
-      json(200, { id: "rfnd_1", payment_id: "pay_1", amount: 1_000, status: "processed" }),
+      json(200, {
+        id: "rfnd_1",
+        payment_id: "pay_1",
+        amount: 1_000,
+        status: "processed",
+        receipt: "r1",
+      }),
     );
     expect(
       await provider.createRefund({
@@ -219,7 +226,13 @@ describe("razorpay adapter", () => {
         notes: {},
         idempotencyKey: "refund-1",
       }),
-    ).toEqual({ id: "rfnd_1", paymentId: "pay_1", amountPaise: 1_000, status: "PROCESSED" });
+    ).toEqual({
+      id: "rfnd_1",
+      paymentId: "pay_1",
+      amountPaise: 1_000,
+      status: "PROCESSED",
+      receipt: "r1",
+    });
     expect(calls[0]?.url).toBe("https://razorpay.test/v1/payments/pay_1/refund");
     expect((await provider.fetchRefund("rfnd_1")).status).toBe("PROCESSED");
   });

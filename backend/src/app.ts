@@ -23,15 +23,18 @@ import { orderRoutes } from "./routes/order.routes.js";
 import { paymentProviderRoutes } from "./routes/payment-provider.routes.js";
 import { paymentRoutes } from "./routes/payment.routes.js";
 import { productRoutes } from "./routes/product.routes.js";
+import { refundRoutes } from "./routes/refund.routes.js";
 import { sellerRoutes } from "./routes/seller.routes.js";
 import { storeRoutes } from "./routes/store.routes.js";
 import { uploadRoutes } from "./routes/upload.routes.js";
 import { userRoutes } from "./routes/user.routes.js";
+import { webhookEventRoutes, webhookIngestRoutes } from "./routes/webhook.routes.js";
 import { createEmailSender, type SendEmail } from "./services/email.service.js";
 import type { HealthChecks } from "./services/health.service.js";
 import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
 import type { PaymentProvider } from "./services/providers/payment-provider.js";
 import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
+import type { EnqueueWebhook } from "./services/webhook.service.js";
 
 interface AppOptions {
   config: AppConfig;
@@ -50,6 +53,9 @@ interface AppOptions {
   scheduleCheckoutExpiry?: (checkoutId: string, expiresAt: Date) => Promise<void>;
   // tests pass fakes; [] turns payments off. default: every provider whose keys are set
   paymentProviders?: readonly PaymentProvider[];
+  // the webhook queue in the real server. without it events wait in the inbox
+  // (the sweep queues them); tests process them directly.
+  enqueueWebhook?: EnqueueWebhook;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
@@ -64,6 +70,7 @@ export const createApp = ({
   storage,
   scheduleCheckoutExpiry,
   paymentProviders,
+  enqueueWebhook,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -86,6 +93,10 @@ export const createApp = ({
     logger,
     paymentProviders ?? createPaymentProviders(config),
   );
+  const webhookDeps = {
+    ...paymentDeps,
+    enqueueWebhook: enqueueWebhook ?? (() => Promise.resolve()),
+  };
   const authLimiter = rateLimiter(
     config.auth.rateLimit.windowMs,
     config.auth.rateLimit.max,
@@ -109,9 +120,13 @@ export const createApp = ({
   // health routes: no rate limit and no body needed
   app.use(`${API_PREFIX}/health`, healthRoutes(healthChecks, config.health.checkTimeoutMs));
 
-  app.use(rateLimiter(config.rateLimit.windowMs, config.rateLimit.max, rateLimitStore));
+  // provider webhooks: raw body (the signature covers the exact bytes), so
+  // before express.json(). also before the per-ip rate limit: providers send
+  // bursts from a few ips and drop events we refuse, while a forged request is
+  // turned away by one hmac check before touching the database.
+  app.use(`${API_PREFIX}/webhooks`, webhookIngestRoutes(webhookDeps));
 
-  // TODO (phase 7): webhook routes need the raw body, mount them here before express.json()
+  app.use(rateLimiter(config.rateLimit.windowMs, config.rateLimit.max, rateLimitStore));
 
   // file uploads are multipart, so they come before the json-only rule
   app.use(API_PREFIX, uploadRoutes(marketplaceDeps));
@@ -132,6 +147,8 @@ export const createApp = ({
   app.use(`${API_PREFIX}/orders`, orderRoutes(marketplaceDeps));
   app.use(`${API_PREFIX}/payments`, paymentRoutes(paymentDeps));
   app.use(`${API_PREFIX}/payment-providers`, paymentProviderRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/refunds`, refundRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/webhook-events`, webhookEventRoutes(webhookDeps));
   app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
   app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
   app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));

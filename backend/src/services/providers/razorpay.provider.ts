@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   createProviderError,
   type PaymentProvider,
@@ -6,6 +6,8 @@ import {
   type ProviderOrder,
   type ProviderPayment,
   type ProviderRefund,
+  type WebhookInput,
+  type WebhookParseResult,
 } from "./payment-provider.js";
 
 // razorpay over its plain rest api (no sdk): small, typed and easy to fake in tests.
@@ -15,6 +17,8 @@ interface RazorpayOptions {
   keyId: string;
   keySecret: string;
   timeoutMs: number;
+  // set in the dashboard (Settings -> Webhooks); without it webhooks are refused
+  webhookSecret?: string;
   // tests pass a fake
   fetchImpl?: typeof fetch;
   baseUrl?: string;
@@ -44,6 +48,17 @@ interface RazorpayRefundBody {
   payment_id: string;
   amount: number;
   status: string;
+  receipt?: string | null;
+}
+
+interface RazorpayWebhookBody {
+  event?: string;
+  created_at?: number;
+  payload?: {
+    payment?: { entity?: { id?: string; order_id?: string | null } };
+    order?: { entity?: { id?: string } };
+    refund?: { entity?: { id?: string; payment_id?: string; receipt?: string | null } };
+  };
 }
 
 // rupees only here: international payments need extra approval from razorpay
@@ -102,7 +117,57 @@ const toRefund = (body: RazorpayRefundBody): ProviderRefund => ({
   paymentId: body.payment_id,
   amountPaise: body.amount,
   status: REFUND_STATUS[body.status] ?? "PENDING",
+  receipt: body.receipt ?? null,
 });
+
+// constant-time compare of two hex strings, so a signature cannot be guessed byte by byte
+const sameHex = (expected: string, given: string) => {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(given);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+// razorpay signs the raw body with the webhook secret (hmac sha256, hex) in
+// X-Razorpay-Signature, and gives each event an id in X-Razorpay-Event-Id
+export const parseRazorpayWebhook = (
+  input: WebhookInput,
+  secret: string | undefined,
+): WebhookParseResult => {
+  if (!secret) return { ok: false, reason: "NOT_CONFIGURED" };
+  const signature = input.header("x-razorpay-signature") ?? "";
+  const expected = createHmac("sha256", secret).update(input.rawBody).digest("hex");
+  if (!sameHex(expected, signature)) return { ok: false, reason: "BAD_SIGNATURE" };
+
+  let body: RazorpayWebhookBody;
+  try {
+    body = JSON.parse(input.rawBody.toString("utf8")) as RazorpayWebhookBody;
+  } catch {
+    return { ok: false, reason: "MALFORMED" };
+  }
+  if (typeof body.event !== "string") return { ok: false, reason: "MALFORMED" };
+
+  const payment = body.payload?.payment?.entity;
+  const refund = body.payload?.refund?.entity;
+  let object: "PAYMENT" | "REFUND" | "OTHER" = "OTHER";
+  if (body.event.startsWith("refund.")) object = "REFUND";
+  else if (body.event.startsWith("payment.") || body.event === "order.paid") object = "PAYMENT";
+  return {
+    ok: true,
+    event: {
+      // older accounts may not send the header: the body hash is unique enough
+      id:
+        input.header("x-razorpay-event-id") ??
+        `sha256_${createHash("sha256").update(input.rawBody).digest("hex")}`,
+      type: body.event,
+      occurredAt: body.created_at ? new Date(body.created_at * 1000) : input.now,
+      object,
+      providerOrderId: payment?.order_id ?? body.payload?.order?.entity?.id ?? null,
+      providerPaymentId: payment?.id ?? refund?.payment_id ?? null,
+      providerRefundId: refund?.id ?? null,
+      refundReceipt: refund?.receipt ?? null,
+    },
+  };
+};
 
 // razorpay signs "order_id|payment_id" with the key secret (hmac sha256, hex)
 export const razorpaySignature = (orderId: string, paymentId: string, keySecret: string) =>
@@ -112,6 +177,7 @@ export const createRazorpayProvider = ({
   keyId,
   keySecret,
   timeoutMs,
+  webhookSecret,
   fetchImpl = fetch,
   baseUrl = "https://api.razorpay.com/v1",
 }: RazorpayOptions): PaymentProvider => {
@@ -202,10 +268,8 @@ export const createRazorpayProvider = ({
       ),
 
     verifyPayment: (input) => {
-      const expected = Buffer.from(razorpaySignature(input.orderId, input.paymentId, keySecret));
-      const given = Buffer.from(input.signature);
-      // constant-time compare, so the signature cannot be guessed byte by byte
-      return Promise.resolve(expected.length === given.length && timingSafeEqual(expected, given));
+      const expected = razorpaySignature(input.orderId, input.paymentId, keySecret);
+      return Promise.resolve(sameHex(expected, input.signature));
     },
 
     createRefund: async (input) =>
@@ -224,5 +288,15 @@ export const createRazorpayProvider = ({
 
     fetchRefund: async (refundId) =>
       toRefund(await call<RazorpayRefundBody>("GET", `/refunds/${encodeURIComponent(refundId)}`)),
+
+    fetchPaymentRefunds: async (paymentId) => {
+      const list = await call<{ items: RazorpayRefundBody[] }>(
+        "GET",
+        `/payments/${encodeURIComponent(paymentId)}/refunds?count=100`,
+      );
+      return list.items.map(toRefund);
+    },
+
+    parseWebhook: (input) => parseRazorpayWebhook(input, webhookSecret),
   };
 };

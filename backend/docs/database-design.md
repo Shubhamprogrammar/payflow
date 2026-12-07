@@ -223,6 +223,18 @@ One per provider (`provider` **unique**), created with defaults the first time i
 
 `userId`, `scope` (e.g. `payments.start`), `key`, `requestHash` (SHA-256 of the body and path params with sorted keys), `status` (`IN_PROGRESS` / `COMPLETED`), `responseStatus`, `responseBody`, `lockedUntil` (an `IN_PROGRESS` record whose lock ran out may be taken over), `expiresAt`. **Unique** `{ userId, scope, key }` makes the reservation atomic (insert, or a duplicate-key error → read the existing one); **TTL** index on `expiresAt` deletes records after `IDEMPOTENCY_TTL_HOURS`. Nothing is kept in memory, so it works across API instances.
 
+## Phase 7 collections
+
+`orders` gained `refundPendingPaise` (reserved by open refunds), `refundedPaise`, `refundedAt` and the statuses `PARTIALLY_REFUNDED` / `REFUNDED`; the invariant `refundPendingPaise + refundedPaise ≤ totals.totalPaise` is enforced by a conditional `$inc` (`$expr`). `payments` gained `refundedPaise`, `refundedAt` (statuses `PARTIALLY_REFUNDED` / `REFUNDED` are now used). `downloadGrants` gained `revokedAt` (set on a full refund). `paymentAttempts` gained `refundId` (the RECOVERY refund made for a `refundRequired` attempt). `outboxEvents` gained `refund.requested`, `refund.approved`, `refund.rejected`, `refund.cancelled`, `refund.succeeded` (with the commission split), `refund.failed`.
+
+### `refunds` (`models/refund.model.ts`)
+
+`kind` (`ORDER` / `RECOVERY`), `paymentId`, `checkoutId`, `customerId`, `orderId` / `sellerId` / `storeId` (ORDER), `attemptId` (RECOVERY; **unique partial**: one recovery refund per attempt), `provider`, `providerPaymentId` (the captured provider payment), `amountPaise` and `currency` (immutable), `reason`, `note`, `status`, `requestedBy`, `decidedBy`, `decidedAt`, `decisionNote`, `providerRefundId` (**unique partial**), `providerStatus`, `submitAttempts`, `lastSubmittedAt`, `lastSyncedAt`, `lastError`, `commissionReversalPaise`, `sellerAdjustmentPaise`, `succeededAt`, `failedAt`. Indexes: `{ customerId, createdAt: -1 }`, `{ sellerId, status, createdAt: -1 }`, `{ orderId, createdAt }`, `{ providerPaymentId }`, `{ status, updatedAt }` (refund job). Our refund id is sent to the provider as the receipt, so a refund whose reply was lost can be found again. See [refund-engine.md](refund-engine.md).
+
+### `webhookEvents` (`models/webhook-event.model.ts`)
+
+The inbox: `provider`, `eventId` (**unique with provider**: duplicates are dropped), `type`, `object` (`PAYMENT` / `REFUND` / `OTHER`), `providerOrderId`, `providerPaymentId`, `providerRefundId`, `refundReceipt`, `payloadHash` (SHA-256 of the raw body), `occurredAt`, `status` (`RECEIVED` / `PROCESSED` / `IGNORED` / `DEAD`), `duplicates`, `attempts`, `replays`, `lastError`, `result`, `processedAt`. Index `{ status, updatedAt }` for the sweep. The provider's payload (customer email, phone, card details) is deliberately not stored. See [webhook-flow.md](webhook-flow.md).
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -232,6 +244,6 @@ One per provider (`provider` **unique**), created with defaults the first time i
 | 4 ✅  | `checkouts`, `orders`, `inventoryReservations`, `bookings`, `bookingSlots`, `coupons`, `commissionRules`, `outboxEvents` |
 | 5 ✅  | `payments`, `paymentAttempts`, `downloadGrants`                                                                          |
 | 6 ✅  | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
-| 7     | `webhookEvents`, `refunds`, `notifications`                                                                              |
+| 7 ✅  | `webhookEvents`, `refunds` (`notifications` deferred: refund and payment events wait in the outbox)                      |
 | 8     | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
 | 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |

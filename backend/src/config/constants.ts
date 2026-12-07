@@ -39,6 +39,13 @@ export const PERMISSIONS = [
   "payments:reconcile",
   // phase 6: payment orchestration
   "payment-providers:manage",
+  // phase 7: refunds and webhooks
+  "refunds:request",
+  // approve or reject refund requests (sellers: only on their own orders)
+  "refunds:review",
+  // see every refund, refund directly, retry and sync
+  "refunds:manage",
+  "webhooks:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -54,10 +61,13 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "payments:read-all",
   "payments:reconcile",
   "payment-providers:manage",
+  "refunds:review",
+  "refunds:manage",
+  "webhooks:manage",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  CUSTOMER: ["sellers:apply", "cart:use", "checkout:use", "orders:read-own"],
+  CUSTOMER: ["sellers:apply", "cart:use", "checkout:use", "orders:read-own", "refunds:request"],
   // sellers can shop too (but not from their own stores, see cart.service)
   SELLER: [
     "stores:manage-own",
@@ -67,6 +77,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     "orders:read-own",
     "orders:sell",
     "coupons:manage-own",
+    "refunds:request",
+    "refunds:review",
   ],
   ADMIN: ADMIN_PERMISSIONS,
   // super admin can do everything
@@ -143,8 +155,16 @@ export const MAX_TAX_RATE_BPS = 4_000;
 export const CHECKOUT_STATUSES = ["PENDING_PAYMENT", "PAID", "EXPIRED", "CANCELLED"] as const;
 export type CheckoutStatus = (typeof CHECKOUT_STATUSES)[number];
 
-// fulfilment statuses (shipped, delivered...) arrive after payments (phase 5+)
-export const ORDER_STATUSES = ["PENDING_PAYMENT", "PAID", "EXPIRED", "CANCELLED"] as const;
+// fulfilment statuses (shipped, delivered...) come later
+export const ORDER_STATUSES = [
+  "PENDING_PAYMENT",
+  "PAID",
+  "EXPIRED",
+  "CANCELLED",
+  // phase 7: some or all of the money went back to the customer
+  "PARTIALLY_REFUNDED",
+  "REFUNDED",
+] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const HOLD_STATUSES = ["HELD", "CONFIRMED", "RELEASED"] as const;
@@ -207,6 +227,55 @@ export const PAYMENT_LIMITS = {
   // a second "start payment" waits this long before creating a provider order again
   ORDER_CLAIM_MS: 30_000,
 };
+
+// ---------- refunds and webhooks (phase 7) ----------
+
+// ORDER: part or all of one order, asked by the customer or issued by an admin.
+// RECOVERY: money captured that we could not honour (checkout closed, order abandoned)
+export const REFUND_KINDS = ["ORDER", "RECOVERY"] as const;
+export type RefundKind = (typeof REFUND_KINDS)[number];
+
+// REQUESTED -> APPROVED -> PROCESSING -> SUCCEEDED | FAILED, or REJECTED / CANCELLED
+// before approval. a FAILED refund can be retried (back to APPROVED) by an admin.
+export const REFUND_STATUSES = [
+  "REQUESTED",
+  "APPROVED",
+  "REJECTED",
+  "CANCELLED",
+  "PROCESSING",
+  "SUCCEEDED",
+  "FAILED",
+] as const;
+export type RefundStatus = (typeof REFUND_STATUSES)[number];
+
+export const REFUND_REASONS = [
+  "CHANGED_MIND",
+  "DAMAGED_OR_DEFECTIVE",
+  "NOT_AS_DESCRIBED",
+  "NOT_RECEIVED",
+  "SERVICE_ISSUE",
+  "DUPLICATE_PAYMENT",
+  "OTHER",
+  // only set by the system for RECOVERY refunds
+  "PAYMENT_RECOVERY",
+] as const;
+export type RefundReason = (typeof REFUND_REASONS)[number];
+
+export const REFUND_LIMITS = {
+  // razorpay's smallest refund is 1.00
+  MIN_AMOUNT_PAISE: 100,
+  NOTE_MAX_LENGTH: 500,
+  // a refund waiting on the provider is checked again after this long. also the
+  // wait before re-sending one that got no answer: longer than any provider
+  // timeout (PAYMENT_PROVIDER_TIMEOUT_MS <= 60 s), so a slow send is never doubled
+  RECHECK_AFTER_MS: 120_000,
+  // automatic re-sends after "no answer" before it needs an admin
+  MAX_AUTO_SUBMITS: 5,
+};
+
+// RECEIVED (waiting or retrying) -> PROCESSED | IGNORED, or DEAD after every retry failed
+export const WEBHOOK_EVENT_STATUSES = ["RECEIVED", "PROCESSED", "IGNORED", "DEAD"] as const;
+export type WebhookEventStatus = (typeof WEBHOOK_EVENT_STATUSES)[number];
 
 // we check the real type from the file bytes, never the name or the browser's claim
 export const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];

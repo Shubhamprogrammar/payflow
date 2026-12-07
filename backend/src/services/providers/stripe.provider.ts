@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   createProviderError,
   type PaymentProvider,
@@ -5,6 +6,8 @@ import {
   type ProviderOrder,
   type ProviderPayment,
   type ProviderRefund,
+  type WebhookInput,
+  type WebhookParseResult,
 } from "./payment-provider.js";
 
 // stripe over its plain rest api (no sdk), like the razorpay adapter.
@@ -18,6 +21,8 @@ interface StripeOptions {
   secretKey: string;
   publishableKey: string;
   timeoutMs: number;
+  // whsec_... from the webhook endpoint in the dashboard; without it webhooks are refused
+  webhookSecret?: string;
   // tests pass a fake
   fetchImpl?: typeof fetch;
   baseUrl?: string;
@@ -61,7 +66,26 @@ interface StripeRefundBody {
   charge: string | null;
   amount: number;
   status: string | null;
+  metadata?: Record<string, string> | null;
 }
+
+interface StripeEventBody {
+  id?: string;
+  type?: string;
+  created?: number;
+  data?: {
+    object?: {
+      id?: string;
+      object?: string;
+      payment_intent?: string | null;
+      charge?: string | null;
+      metadata?: Record<string, string> | null;
+    };
+  };
+}
+
+// stripe refuses events signed more than 5 minutes ago (replayed requests)
+export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
 
 type FormValue = string | number | boolean | undefined | { [key: string]: FormValue };
 
@@ -119,13 +143,104 @@ const toRefund = (refund: StripeRefundBody): ProviderRefund => {
   let status: ProviderRefund["status"] = "PENDING";
   if (refund.status === "succeeded") status = "PROCESSED";
   else if (refund.status === "failed" || refund.status === "canceled") status = "FAILED";
-  return { id: refund.id, paymentId: refund.charge ?? "", amountPaise: refund.amount, status };
+  return {
+    id: refund.id,
+    paymentId: refund.charge ?? "",
+    amountPaise: refund.amount,
+    status,
+    receipt: refund.metadata?.receipt ?? null,
+  };
+};
+
+// Stripe-Signature: t=<unix time>,v1=<hmac sha256 of "t.body">[,v1=...]
+export const stripeWebhookSignature = (secret: string, timestamp: number, rawBody: Buffer) =>
+  createHmac("sha256", secret)
+    .update(`${String(timestamp)}.`)
+    .update(rawBody)
+    .digest("hex");
+
+export const parseStripeWebhook = (
+  input: WebhookInput,
+  secret: string | undefined,
+): WebhookParseResult => {
+  if (!secret) return { ok: false, reason: "NOT_CONFIGURED" };
+  const parts = (input.header("stripe-signature") ?? "").split(",").map((p) => p.split("="));
+  const timestamp = Number(parts.find(([k]) => k === "t")?.[1]);
+  const given = parts.filter(([k]) => k === "v1").map(([, v]) => v ?? "");
+  if (!Number.isInteger(timestamp) || given.length === 0) {
+    return { ok: false, reason: "BAD_SIGNATURE" };
+  }
+  const age = Math.abs(input.now.getTime() / 1000 - timestamp);
+  if (age > STRIPE_WEBHOOK_TOLERANCE_SECONDS) return { ok: false, reason: "BAD_SIGNATURE" };
+  const expected = Buffer.from(stripeWebhookSignature(secret, timestamp, input.rawBody));
+  const valid = given.some((sig) => {
+    const b = Buffer.from(sig);
+    return b.length === expected.length && timingSafeEqual(b, expected);
+  });
+  if (!valid) return { ok: false, reason: "BAD_SIGNATURE" };
+
+  let body: StripeEventBody;
+  try {
+    body = JSON.parse(input.rawBody.toString("utf8")) as StripeEventBody;
+  } catch {
+    return { ok: false, reason: "MALFORMED" };
+  }
+  const object = body.data?.object;
+  if (typeof body.id !== "string" || typeof body.type !== "string" || !object) {
+    return { ok: false, reason: "MALFORMED" };
+  }
+  const type = body.type;
+  const event = {
+    id: body.id,
+    type,
+    occurredAt: body.created ? new Date(body.created * 1000) : input.now,
+    providerOrderId: null as string | null,
+    providerPaymentId: null as string | null,
+    providerRefundId: null as string | null,
+    refundReceipt: null as string | null,
+  };
+  if (type.startsWith("refund.") || type.startsWith("charge.refund.")) {
+    // the object is a refund
+    return {
+      ok: true,
+      event: {
+        ...event,
+        object: "REFUND",
+        providerPaymentId: object.charge ?? null,
+        providerRefundId: object.id ?? null,
+        refundReceipt: object.metadata?.receipt ?? null,
+      },
+    };
+  }
+  if (type === "charge.refunded") {
+    // the object is the charge: re-check every refund of it
+    return {
+      ok: true,
+      event: { ...event, object: "REFUND", providerPaymentId: object.id ?? null },
+    };
+  }
+  if (type.startsWith("charge.")) {
+    return {
+      ok: true,
+      event: {
+        ...event,
+        object: "PAYMENT",
+        providerOrderId: object.payment_intent ?? null,
+        providerPaymentId: object.id ?? null,
+      },
+    };
+  }
+  if (type.startsWith("payment_intent.")) {
+    return { ok: true, event: { ...event, object: "PAYMENT", providerOrderId: object.id ?? null } };
+  }
+  return { ok: true, event: { ...event, object: "OTHER" } };
 };
 
 export const createStripeProvider = ({
   secretKey,
   publishableKey,
   timeoutMs,
+  webhookSecret,
   fetchImpl = fetch,
   baseUrl = "https://api.stripe.com/v1",
 }: StripeOptions): PaymentProvider => {
@@ -255,5 +370,15 @@ export const createStripeProvider = ({
 
     fetchRefund: async (refundId) =>
       toRefund(await call<StripeRefundBody>("GET", `/refunds/${encodeURIComponent(refundId)}`)),
+
+    fetchPaymentRefunds: async (paymentId) => {
+      const list = await call<{ data: StripeRefundBody[] }>(
+        "GET",
+        `/refunds?charge=${encodeURIComponent(paymentId)}&limit=100`,
+      );
+      return list.data.map(toRefund);
+    },
+
+    parseWebhook: (input) => parseStripeWebhook(input, webhookSecret),
   };
 };

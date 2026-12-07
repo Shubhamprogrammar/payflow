@@ -85,6 +85,8 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `PROVIDER_FAILURE_THRESHOLD`                         | no       | `5`                                | 1–100 timeouts in a row → provider marked down   |
 | `PROVIDER_COOLDOWN_SECONDS`                          | no       | `60`                               | 5–3600, how long a down provider is skipped      |
 | `IDEMPOTENCY_TTL_HOURS`                              | no       | `24`                               | 1–168, how long Idempotency-Keys are kept        |
+| `RAZORPAY_WEBHOOK_SECRET` / `STRIPE_WEBHOOK_SECRET`  | no       | –                                  | Unset → that webhook endpoint answers 503        |
+| `REFUND_WINDOW_DAYS`                                 | no       | `30`                               | 1–365, days a customer can ask for a refund      |
 
 ## Layout
 
@@ -92,13 +94,13 @@ See [.env.example](.env.example). Every variable is validated at startup.
 src/
   config/        env, constants, logger, MongoDB (db.ts), Redis (redis.ts)
   models/        Mongoose models: users, sellers, catalogue, cart, checkout, orders, holds, coupons, commissions, payments, download grants
-  services/      business logic (providers/: PaymentProvider interface + Razorpay and Stripe adapters)
+  services/      business logic (providers/: PaymentProvider interface + Razorpay and Stripe adapters; refunds; webhook inbox)
   controllers/   request handlers
   routes/        Express routers
   middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), idempotency, uploads, errors
-  jobs/          BullMQ queues and workers (checkout expiry, stuck-payment reconcile)
+  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds)
   scripts/       one-off CLI scripts (create-super-admin)
-  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing
+  utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing, refund split
   types/         API types, Express augmentation
   app.ts         createApp(options): builds the Express app, no I/O
   server.ts      connects MongoDB/Redis, starts the server, graceful shutdown
@@ -109,4 +111,4 @@ docs/            architecture, database, API, security, deployment, progress
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Progress](docs/implementation-progress.md)
+[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Progress](docs/implementation-progress.md)
