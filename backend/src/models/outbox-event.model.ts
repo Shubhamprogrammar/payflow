@@ -15,11 +15,16 @@ const outboxEventSchema = new Schema(
     publishedAt: { type: Date, default: null },
     // why the last delivery failed (it is tried again on the next run)
     lastError: { type: String, default: null },
+    // the notification job's own progress (independent of the ledger's status)
+    notifiedAt: { type: Date, default: null },
+    notifyAttempts: { type: Number, default: 0 },
+    notifyError: { type: String, default: null },
   },
   { timestamps: true, strict: true, collection: "outboxEvents" },
 );
 
 outboxEventSchema.index({ status: 1, createdAt: 1 });
+outboxEventSchema.index({ notifiedAt: 1, createdAt: 1 });
 outboxEventSchema.index({ aggregateType: 1, aggregateId: 1, createdAt: 1 });
 
 export const OutboxEvent = mongoose.model("OutboxEvent", outboxEventSchema);

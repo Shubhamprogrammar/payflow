@@ -2,7 +2,7 @@
 
 PayFlow is a hybrid multi-vendor marketplace and payment orchestration platform. Customers buy physical goods, digital products and bookable services from many sellers in one checkout. Behind that checkout is a provider-independent payment layer (Razorpay primary, Stripe adapter), idempotent APIs, verified webhooks, refunds, a double-entry ledger, seller settlements and reconciliation.
 
-> **Status: backend Phases 1–10 complete** (auth, marketplace, checkout, Razorpay + Stripe orchestration, webhooks, refunds, double-entry ledger, settlements, reconciliation, production hardening). The frontend so far has the landing and status pages; the dashboards are still to build. See [backend/docs/implementation-progress.md](backend/docs/implementation-progress.md).
+> **Status: backend Phases 1–10 complete** (auth, marketplace, checkout, Razorpay + Stripe orchestration, webhooks, refunds, double-entry ledger, settlements, reconciliation, production hardening), plus bookings, notifications and analytics. The frontend so far has the landing and status pages; the dashboards are still to build. See [backend/docs/implementation-progress.md](backend/docs/implementation-progress.md).
 
 ## Layout
 

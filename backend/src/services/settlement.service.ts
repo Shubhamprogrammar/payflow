@@ -11,6 +11,7 @@ import {
 } from "../config/constants.js";
 import { runInTransaction } from "../config/db.js";
 import { LedgerEntry } from "../models/ledger-entry.model.js";
+import { OutboxEvent } from "../models/outbox-event.model.js";
 import { Seller } from "../models/seller.model.js";
 import { Settlement, type SettlementDocument } from "../models/settlement.model.js";
 import { Transfer, type TransferDocument } from "../models/transfer.model.js";
@@ -222,6 +223,26 @@ const moveTransfer = async (
         { session, returnDocument: "after" },
       );
       if (!result.doc) throw NOT_MOVED;
+      // the seller hears when money reached them, or a sent payout failed
+      const failedAfterSend = to === "FAILED" && transfer.status === "INITIATED";
+      if (to === "PROCESSED" || failedAfterSend) {
+        await OutboxEvent.create(
+          [
+            {
+              type: to === "PROCESSED" ? "payout.processed" : "payout.failed",
+              aggregateType: "Transfer",
+              aggregateId: transfer._id.toString(),
+              payload: {
+                sellerId: transfer.sellerId.toString(),
+                amountPaise: transfer.amountPaise,
+                currency: transfer.currency,
+                reason: failedAfterSend ? (result.doc.lastError?.description ?? null) : null,
+              },
+            },
+          ],
+          { session },
+        );
+      }
     });
   } catch (error) {
     if (error === NOT_MOVED) return null;

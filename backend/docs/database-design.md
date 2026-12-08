@@ -286,6 +286,33 @@ One finding, immutable except for its handling: `runId`, `kind`, `issue`, `provi
 - `downloadGrants` gained `expiresAt` (payment time + the product's `accessDays`, null = no time limit, immutable). Grants made before it have no field and are treated as unlimited.
 - **Indexes in production:** the API runs with `MONGODB_AUTO_INDEX=false`. `npm run db:indexes` (`node dist/scripts/sync-indexes.js` in the image, Render's `preDeployCommand`) creates every collection and every declared index, and lists, but never drops, indexes no schema declares. Run it before a version that adds an index takes traffic: unique indexes guard money (idempotency keys, journal keys, open payouts).
 
+## Bookings, notifications and analytics
+
+- `bookings` gained:
+  - `status` values `CANCELLED`, `COMPLETED` and `NO_SHOW` (now `BOOKING_STATUSES`)
+  - `orderItemId` (its order line, set at checkout; order lines now get their `_id` up front)
+  - `rescheduleCount` and `history` (`[{ fromStart, toStart, by, at }]`)
+  - `cancelledAt`, `cancelledBy`, `cancelReason`, `refundId`
+  - `completedAt`, `completedBy`, `noShowAt`
+  - index `{ status, slotEnd }` for the auto-complete job.
+
+  See [bookings.md](bookings.md).
+
+- `refunds.reason` gained `BOOKING_CANCELLED` (system-set).
+- `users` gained `notifyByEmail` (default true).
+- `outboxEvents` gained `notifiedAt`, `notifyAttempts`, `notifyError` (the notification job's own progress) and index `{ notifiedAt, createdAt }`. New event types:
+  - `booking.cancelled`, `booking.rescheduled`, `booking.completed`, `booking.no_show`
+  - `payout.processed`, `payout.failed` (written in the transfer's transaction)
+  - `seller.approved`, `seller.rejected`
+
+  The ledger publisher marks them published without journals.
+
+### `notifications` (`models/notification.model.ts`)
+
+`userId`, `type`, `title`, `body`, `link`, `sourceEventId` (all immutable), `readAt`, and `email: { status (PENDING / SENT / FAILED / SKIPPED), attempts, nextAttemptAt (also the sending lock), sentAt, lastError }`. **Unique partial** `{ sourceEventId, userId, type }` (an event notifies each person once). Indexes `{ userId, createdAt: -1 }`, `{ userId, readAt }`, `{ "email.status", "email.nextAttemptAt" }`. See [notifications.md](notifications.md).
+
+Analytics adds no collection: it aggregates `orders`, `refunds`, `bookings`, `paymentAttempts`, `transfers`, `users` and `sellers` ([analytics.md](analytics.md)).
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -298,4 +325,4 @@ One finding, immutable except for its handling: `runId`, `kind`, `issue`, `provi
 | 7 ✅  | `webhookEvents`, `refunds` (`notifications` deferred: refund and payment events wait in the outbox)                      |
 | 8 ✅  | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
 | 9 ✅  | `settlements`, `transfers`, `simulatedTransfers`, `reconciliationRuns`, `reconciliationItems`                            |
-| Later | `notifications` (outbox events wait for a consumer), analytics read models                                               |
+| Later | `notifications` ✅ (above); analytics read models if the live aggregations get slow                                      |

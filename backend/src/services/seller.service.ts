@@ -2,6 +2,7 @@ import mongoose, { type ClientSession } from "mongoose";
 import { z } from "zod";
 import { SELLER_BUSINESS_TYPES, SELLER_STATUSES } from "../config/constants.js";
 import { runInTransaction } from "../config/db.js";
+import { OutboxEvent } from "../models/outbox-event.model.js";
 import { Product } from "../models/product.model.js";
 import { Seller, toPublicSeller } from "../models/seller.model.js";
 import { Store } from "../models/store.model.js";
@@ -189,6 +190,17 @@ export const approveSeller = async (actor: AuthUser, sellerId: string, meta: Req
       { returnDocument: "after", session },
     );
     if (!user) throw conflict("The applicant is no longer an active customer");
+    await OutboxEvent.create(
+      [
+        {
+          type: "seller.approved",
+          aggregateType: "Seller",
+          aggregateId: sellerId,
+          payload: { userId: seller.userId.toString() },
+        },
+      ],
+      { session },
+    );
 
     await recordAudit(
       {
@@ -230,6 +242,17 @@ export const rejectSeller = async (
       if (!exists) throw notFound("Seller not found");
       throw conflict("Only pending applications can be rejected");
     }
+    await OutboxEvent.create(
+      [
+        {
+          type: "seller.rejected",
+          aggregateType: "Seller",
+          aggregateId: sellerId,
+          payload: { userId: seller.userId.toString(), reason },
+        },
+      ],
+      { session },
+    );
 
     await recordAudit(
       {

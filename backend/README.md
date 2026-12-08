@@ -96,6 +96,9 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `SETTLEMENT_SCHEDULE` / `SETTLEMENT_TIMEZONE`        | no       | `0 6 * * 1` / `Asia/Kolkata`       | Payout batch cron and its time zone              |
 | `SETTLEMENT_SIMULATOR_SETTLE_SECONDS`                | no       | `60`                               | Simulator: processed → settled                   |
 | `RECONCILIATION_SCHEDULE`                            | no       | `30 2 * * *`                       | Daily reconciliation cron                        |
+| `BOOKING_CANCEL_CUTOFF_HOURS`                        | no       | `24`                               | Customer cancel / reschedule cutoff              |
+| `BOOKING_MAX_RESCHEDULES`                            | no       | `2`                                | Customer moves per booking                       |
+| `BOOKING_AUTO_COMPLETE_HOURS`                        | no       | `48`                               | Unmarked bookings completed after they end       |
 
 ## Layout
 
@@ -107,7 +110,7 @@ src/
   controllers/   request handlers
   routes/        Express routers
   middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), idempotency, uploads, errors
-  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds, ledger outbox publisher, settlements + reconciliation)
+  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds, ledger outbox publisher, settlements + reconciliation, notifications)
   scripts/       one-off CLI scripts (create-super-admin, sync-indexes)
   utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing, refund split, double-entry ledger rules
   types/         API types, Express augmentation
@@ -122,4 +125,4 @@ docs/            architecture, database, API, security, deployment, progress
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Ledger design](docs/ledger-design.md) · [Settlement engine](docs/settlement-engine.md) · [Reconciliation](docs/reconciliation.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Load testing](docs/load-testing.md) · [Progress](docs/implementation-progress.md)
+[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Ledger design](docs/ledger-design.md) · [Settlement engine](docs/settlement-engine.md) · [Reconciliation](docs/reconciliation.md) · [Bookings](docs/bookings.md) · [Notifications](docs/notifications.md) · [Analytics](docs/analytics.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Load testing](docs/load-testing.md) · [Progress](docs/implementation-progress.md)

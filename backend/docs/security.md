@@ -219,6 +219,17 @@ Every other collection needs `update` and `remove` (`users`, `sessions`, `orders
 - Test payment keys (`rzp_test_`, `sk_test_`) are allowed in production, so a demo deploy can run without a verified merchant account. Check the keys before taking real customers.
 - Every 4xx is logged at `warn` (the request logger). Under a flash sale, the sold-out `409`s add many warn lines; filter on `msg` for alerts.
 
+## Bookings, notifications and analytics
+
+| Area                     | Control                                                                                                                                                                                                            | Where                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| Who may change a booking | The role comes from the route (`/mine`, `/selling`, admin), never the request. Customers only reach their own bookings, sellers only their stores' (404 otherwise) (tested)                                        | `booking.routes.ts`, `loadBooking`          |
+| Refund amount            | A cancellation refunds the line's price from the immutable order, capped by what is left on the order through the same reservation as every refund; customers can't choose the `BOOKING_CANCELLED` reason (tested) | `cancellationRefund`, `createBookingRefund` |
+| Double changes           | Every booking change is conditional on the status and slot that were read; reschedules never overbook (the slot counter's conditional `$inc`) (tested)                                                             | `booking.service.ts`                        |
+| Notifications            | Only the owner can list or read them (the user comes from the token); emails go to the account's address, never one from a request; the link is a path in our own app                                              | `notification.service.ts`                   |
+| Email opt-out            | Users can turn notification emails off; account and security emails are always sent                                                                                                                                | `notifyByEmail`                             |
+| Analytics                | Sellers get their own numbers only (seller from the token); the platform report is admin-only (tested)                                                                                                             | `analytics.routes.ts`                       |
+
 ## Planned controls
 
 | Phase | Control                                                                                                                                                         |

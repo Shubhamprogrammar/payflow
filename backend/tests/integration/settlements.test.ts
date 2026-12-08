@@ -8,6 +8,7 @@ import { AuditLog } from "../../src/models/audit-log.model.js";
 import { LedgerEntry } from "../../src/models/ledger-entry.model.js";
 import { LedgerJournal } from "../../src/models/ledger-journal.model.js";
 import { Order } from "../../src/models/order.model.js";
+import { OutboxEvent } from "../../src/models/outbox-event.model.js";
 import { Settlement } from "../../src/models/settlement.model.js";
 import { SimulatedTransfer } from "../../src/models/simulated-transfer.model.js";
 import { Transfer } from "../../src/models/transfer.model.js";
@@ -196,6 +197,10 @@ describe("settlements (integration, payout simulator and fake route)", () => {
     expect((await Transfer.findById(transferId))?.status).toBe("SETTLED");
 
     expect(await journalKinds(transferId)).toEqual(["PAYOUT_INITIATED", "PAYOUT_PROCESSED"]);
+    // the seller is notified once (notification job)
+    expect(
+      await OutboxEvent.countDocuments({ type: "payout.processed", aggregateId: transferId }),
+    ).toBe(1);
     const after = await getSellerPayouts(sellerId, deps);
     expect(after.earnings[0]).toMatchObject({
       balancePaise: 0,
@@ -355,6 +360,9 @@ describe("settlements (integration, payout simulator and fake route)", () => {
       "PAYOUT_INITIATED",
       "PAYOUT_FAILED",
     ]);
+    expect(
+      await OutboxEvent.countDocuments({ type: "payout.failed", aggregateId: t?._id.toString() }),
+    ).toBe(1);
 
     // both sellers are owed and can be paid in the next batch
     simulator.behaviour.outcome = "PROCESSED";

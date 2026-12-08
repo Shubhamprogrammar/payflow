@@ -15,9 +15,11 @@ import {
   startCheckoutExpiryWorker,
 } from "./jobs/checkout-expiry.job.js";
 import { createLedgerQueue, startLedgerWorker } from "./jobs/ledger.job.js";
+import { createNotificationQueue, startNotificationWorker } from "./jobs/notification.job.js";
 import { createRefundQueue, startRefundWorker } from "./jobs/refund.job.js";
 import { createSettlementQueue, startSettlementWorker } from "./jobs/settlement.job.js";
 import { createWebhookQueue, enqueueWebhook, startWebhookWorker } from "./jobs/webhook.job.js";
+import { createEmailSender } from "./services/email.service.js";
 import { buildPaymentDeps, createPaymentProviders } from "./services/payment-provider.service.js";
 import { createPayoutSimulator } from "./services/payout-simulator.js";
 import { startWatchdog, type QueueStats } from "./services/system.service.js";
@@ -44,6 +46,7 @@ const startServer = async () => {
   const refundQueue = createRefundQueue(queueConnection);
   const ledgerQueue = createLedgerQueue(queueConnection);
   const settlementQueue = createSettlementQueue(queueConnection);
+  const notificationQueue = createNotificationQueue(queueConnection);
   const payoutSimulator = createPayoutSimulator(config);
   // RUN_WORKERS=false when the workers run in a separate process
   const workerConnection = config.jobs.runWorkers
@@ -65,12 +68,23 @@ const startServer = async () => {
           ...workerPaymentDeps,
           simulator: payoutSimulator,
         }),
+        await startNotificationWorker(notificationQueue, workerConnection, logger, {
+          sendEmail: createEmailSender(config, logger),
+          frontendUrl: config.frontendUrl,
+        }),
       ]
     : [];
   if (workers.length > 0) logger.info("Background workers started in this process");
 
   // job counts for GET /admin/system-status and the watchdog
-  const queues = [checkoutExpiryQueue, webhookQueue, refundQueue, ledgerQueue, settlementQueue];
+  const queues = [
+    checkoutExpiryQueue,
+    webhookQueue,
+    refundQueue,
+    ledgerQueue,
+    settlementQueue,
+    notificationQueue,
+  ];
   const queueStats: QueueStats = () =>
     Promise.all(
       queues.map(async (q) => {

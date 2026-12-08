@@ -70,7 +70,7 @@ export const createShop = async (app: Express, name = "Asha Crafts") => {
 export const buyAndPay = async (
   app: Express,
   fake: FakeProvider,
-  lines: { productId: string; sku?: string; quantity?: number }[],
+  lines: { productId: string; sku?: string; quantity?: number; slotStart?: string }[],
   options: { pay?: boolean } = {},
 ) => {
   const user = await createUserAndLogin(app, "CUSTOMER");
@@ -78,7 +78,12 @@ export const buyAndPay = async (
     const res = await request(app)
       .post("/api/v1/cart/items")
       .set(bearer(user.accessToken))
-      .send({ productId: line.productId, sku: line.sku, quantity: line.quantity ?? 1 });
+      .send({
+        productId: line.productId,
+        sku: line.sku,
+        quantity: line.quantity ?? 1,
+        slotStart: line.slotStart,
+      });
     if (res.status !== 200) throw new Error(`add to cart failed: ${JSON.stringify(res.body)}`);
   }
   const checkout = await request(app)

@@ -113,6 +113,12 @@ Routes check **permissions**; roles map to permissions in `src/config/constants.
 | `settlements:manage`       |          |        |   ✓   |      ✓      |
 | `reconciliation:manage`    |          |        |   ✓   |      ✓      |
 | `system:monitor`           |          |        |   ✓   |      ✓      |
+| `bookings:read-own`        |    ✓     |   ✓    |       |      ✓      |
+| `bookings:manage-own`      |          |   ✓    |       |      ✓      |
+| `bookings:manage`          |          |        |   ✓   |      ✓      |
+| `notifications:read-own`   |    ✓     |   ✓    |   ✓   |      ✓      |
+| `analytics:read-own`       |          |   ✓    |       |      ✓      |
+| `analytics:read-all`       |          |        |   ✓   |      ✓      |
 | `admins:manage`            |          |        |       |      ✓      |
 | `audit-logs:read`          |          |        |       |      ✓      |
 
@@ -533,7 +539,7 @@ Details, rules and failure handling: [refund-engine.md](refund-engine.md).
 
 Refund: `{ id, kind (ORDER | RECOVERY), orderId, paymentId, checkoutId, storeId, amountPaise, currency, reason, note, status, decisionNote, decidedAt, succeededAt, failedAt, createdAt, updatedAt }`. SellerRefund adds `customerId`, `commissionReversalPaise`, `taxReversalPaise`, `sellerAdjustmentPaise` (set on success; the three add up to the amount, see [ledger-design.md](ledger-design.md#the-refund-split)). AdminRefund adds `sellerId`, `attemptId`, `provider`, `providerPaymentId`, `providerRefundId`, `providerStatus`, `requestedBy`, `decidedBy`, `submitAttempts`, `lastSubmittedAt`, `lastSyncedAt`, `lastError { code, description } | null`.
 
-Statuses: `REQUESTED`, `APPROVED`, `REJECTED`, `CANCELLED`, `PROCESSING` (sent, or waiting on the provider), `SUCCEEDED`, `FAILED`. Reasons: `CHANGED_MIND`, `DAMAGED_OR_DEFECTIVE`, `NOT_AS_DESCRIBED`, `NOT_RECEIVED`, `SERVICE_ISSUE`, `DUPLICATE_PAYMENT`, `OTHER` (`PAYMENT_RECOVERY` is set by the system).
+Statuses: `REQUESTED`, `APPROVED`, `REJECTED`, `CANCELLED`, `PROCESSING` (sent, or waiting on the provider), `SUCCEEDED`, `FAILED`. Reasons: `CHANGED_MIND`, `DAMAGED_OR_DEFECTIVE`, `NOT_AS_DESCRIBED`, `NOT_RECEIVED`, `SERVICE_ISSUE`, `DUPLICATE_PAYMENT`, `OTHER` (`PAYMENT_RECOVERY` and `BOOKING_CANCELLED` are set by the system).
 
 | Method & path                   | Who                                              | Input                                                                                                     | Success                                                                                                                                         | Errors                                                                                                           |
 | ------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -639,6 +645,56 @@ All endpoints need `reconciliation:manage` (admin, super admin).
 | `POST /reconciliation/items/:id/reprocess` |                                                                             | `200` ReconciliationItem (`reprocessResult` says what was done; audited) | `404`, `409` closed, or needs a person  |
 | `POST /reconciliation/items/:id/resolve`   | `{ status: RESOLVED \| IGNORED, note (5–500) }`                             | `200` ReconciliationItem (audited)                                       | `400`, `404`, `409` already closed      |
 
-## Planned endpoint groups
+## Bookings
 
-`/bookings`, `/entitlements`, `/notifications`, `/analytics`. Each group is documented here when it lands.
+Rules and flows: [bookings.md](bookings.md).
+
+Booking: `{ id, orderId, productId, productTitle, storeId, sellerId, customerId, slotStart, slotEnd, status (CONFIRMED | CANCELLED | COMPLETED | NO_SHOW; admins also see HELD | RELEASED), rescheduleCount, history: [{ fromStart, toStart, by, at }], confirmedAt, cancelledAt, cancelledBy (CUSTOMER | SELLER | ADMIN), cancelReason, refundId, completedAt, completedBy (… | SYSTEM), noShowAt, createdAt }`.
+
+| Method & path                                                                  | Who                   | Input                                                                                      | Success                                                                   | Errors                                                                                     |
+| ------------------------------------------------------------------------------ | --------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /bookings/mine`                                                           | `bookings:read-own`   | query: `page`, `limit`, `status?`, `when?` (`upcoming` soonest first, `past` newest first) | `200` Booking[] + meta (paid statuses unless `status` is given)           |                                                                                            |
+| `GET /bookings/mine/:id`                                                       | `bookings:read-own`   |                                                                                            | `200` Booking                                                             | `404`                                                                                      |
+| `POST /bookings/mine/:id/cancel`                                               | `bookings:read-own`   | `{ reason? (3–500) }` or no body                                                           | `200` Booking (`CANCELLED`, `refundId` set when money was left to refund) | `404`, `409` not confirmed / inside `BOOKING_CANCEL_CUTOFF_HOURS` / changed meanwhile      |
+| `POST /bookings/mine/:id/reschedule`                                           | `bookings:read-own`   | `{ slotStart }` (ISO, a slot from `GET /products/:id/slots`)                               | `200` Booking (moved, `rescheduleCount` + 1)                              | `400`, `404`, `409` inside the cutoff / limit reached / not a free slot / full / same time |
+| `GET /bookings/selling`                                                        | `bookings:manage-own` | query: `page`, `limit`, `status?`, `productId?`, `from?`, `to?` (slot start)               | `200` Booking[] + meta, soonest first (own stores)                        | `404` no seller profile                                                                    |
+| `GET /bookings/selling/:id`                                                    | `bookings:manage-own` |                                                                                            | `200` Booking                                                             | `404`                                                                                      |
+| `POST /bookings/selling/:id/cancel`                                            | `bookings:manage-own` | `{ reason? }`                                                                              | `200` Booking (refunded in full, until the booking ends)                  | `404`, `409`                                                                               |
+| `POST /bookings/selling/:id/reschedule`                                        | `bookings:manage-own` | `{ slotStart }`                                                                            | `200` Booking (does not use the customer's moves)                         | `404`, `409`                                                                               |
+| `POST /bookings/selling/:id/complete`                                          | `bookings:manage-own` |                                                                                            | `200` Booking (`COMPLETED`)                                               | `404`, `409` not started yet                                                               |
+| `POST /bookings/selling/:id/no-show`                                           | `bookings:manage-own` |                                                                                            | `200` Booking (`NO_SHOW`)                                                 | `404`, `409` not ended yet                                                                 |
+| `GET /bookings`                                                                | `bookings:manage`     | query: as `/selling` + `sellerId?`, `customerId?` (every status)                           | `200` Booking[] + meta, newest slot first                                 |                                                                                            |
+| `GET /bookings/:id`, `POST /bookings/:id/{cancel,reschedule,complete,no-show}` | `bookings:manage`     | as above                                                                                   | as above (`cancelledBy: ADMIN`)                                           | `404`, `409`                                                                               |
+
+All changes are audited (`booking.cancelled`, `booking.rescheduled`, `booking.completed`, `booking.no_show`).
+
+## Notifications
+
+Flow and wording: [notifications.md](notifications.md). Every endpoint needs `notifications:read-own` (all roles) and works on the signed-in user's own data.
+
+Notification: `{ id, type, title, body, link, readAt, createdAt }`. Types: `ORDER_PAID`, `NEW_ORDER`, `REFUND_REQUESTED`, `REFUND_APPROVED`, `REFUND_SUCCEEDED`, `BOOKING_CANCELLED`, `BOOKING_RESCHEDULED`, `PAYOUT_PROCESSED`, `PAYOUT_FAILED`, `SELLER_APPROVED`, `SELLER_REJECTED`.
+
+| Method & path                          | Input                                      | Success                                                          | Errors |
+| -------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------- | ------ |
+| `GET /notifications/mine`              | query: `page`, `limit`, `unread?` (`true`) | `200` Notification[] + meta (`unread`: all unread), newest first |        |
+| `GET /notifications/mine/unread-count` |                                            | `200 { unread }`                                                 |        |
+| `POST /notifications/mine/:id/read`    |                                            | `200` Notification (the first read time is kept)                 | `404`  |
+| `POST /notifications/mine/read-all`    |                                            | `200 { marked }`                                                 |        |
+| `GET /notifications/preferences`       |                                            | `200 { notifyByEmail }`                                          |        |
+| `PUT /notifications/preferences`       | `{ notifyByEmail: boolean }`               | `200 { notifyByEmail }`                                          | `400`  |
+
+## Analytics
+
+What each number means: [analytics.md](analytics.md). Query for both: `from?`, `to?` (ISO; default the last 30 days, at most 366), `interval?` (`day` | `week` | `month`), `currency?` (default `INR`). Errors: `400` (bad window, interval or currency), `403`.
+
+| Method & path             | Who                                                             | Success                                                                                                                                                                         |
+| ------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /analytics/seller`   | `analytics:read-own` (own data; `403` without a seller profile) | `200 { window, summary, series[], topProducts[], bookings }`                                                                                                                    |
+| `GET /analytics/platform` | `analytics:read-all`                                            | `200 { window, summary, series[], payments: { attempts, captured, failed, successRateBps, byProvider[], byMethod[] }, topSellers[], topProducts[], bookings, growth, payouts }` |
+
+Summary: `{ orders, grossSalesPaise, refunds, refundedPaise, netSalesPaise, commissionPaise, taxPaise, sellerEarningsPaise, averageOrderPaise, refundRateBps }`. Series item: `{ period (YYYY-MM-DD, start of the day/week/month), orders, grossSalesPaise, refundedPaise, commissionPaise, netSalesPaise }`.
+
+## Not separate groups
+
+- **Entitlements:** digital purchases are `downloadGrants`, served under `GET /orders/mine/:id/items/:itemId/download` (limits, expiry, revocation on refund).
+- **Payment routing:** under `/payment-providers` (`GET /payment-providers/routing-preview`).

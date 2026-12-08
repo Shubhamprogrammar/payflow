@@ -47,7 +47,7 @@ import { isProviderError, type ProviderRefund } from "./providers/payment-provid
 // ---------- input ----------
 
 // PAYMENT_RECOVERY is only set by the system
-const reasonSchema = z.enum(REFUND_REASONS).exclude(["PAYMENT_RECOVERY"]);
+const reasonSchema = z.enum(REFUND_REASONS).exclude(["PAYMENT_RECOVERY", "BOOKING_CANCELLED"]);
 const noteSchema = z.string().trim().min(1).max(REFUND_LIMITS.NOTE_MAX_LENGTH);
 
 export const requestRefundSchema = z.object({
@@ -156,7 +156,7 @@ const outbox = (
 const isAdmin = (user: AuthUser) => hasPermission(user.role, "refunds:manage");
 
 // what is still free to refund on an order
-const refundableLeft = (order: OrderDocument) =>
+export const refundableLeft = (order: OrderDocument) =>
   order.totals.totalPaise - order.refundPendingPaise - order.refundedPaise;
 
 // gives back a reserved amount (rejected, cancelled or failed refund)
@@ -267,6 +267,50 @@ const createOrderRefund = async (
     }
     return refund;
   });
+};
+
+// the refund for a cancelled booking (booking.service). it is made inside the
+// booking's own transaction, so the cancellation and the refund commit together;
+// approved at once. the caller sends it to the provider after the commit
+// (submitRefund), and the refund job sends it if that never happens.
+export const createBookingRefund = async (
+  order: OrderDocument,
+  amountPaise: number,
+  byUserId: string | null,
+  note: string | null,
+  session: ClientSession,
+) => {
+  const payment = await Payment.findOne({ checkoutId: order.checkoutId }, null, { session });
+  if (!payment?.capturedProviderPaymentId) return null;
+  const now = new Date();
+  await reserve(order._id, amountPaise, session);
+  const [refund] = await Refund.create(
+    [
+      {
+        kind: "ORDER",
+        paymentId: payment._id,
+        checkoutId: order.checkoutId,
+        customerId: order.customerId,
+        orderId: order._id,
+        sellerId: order.sellerId,
+        storeId: order.storeId,
+        provider: payment.provider,
+        providerPaymentId: payment.capturedProviderPaymentId,
+        amountPaise,
+        currency: order.currency,
+        reason: "BOOKING_CANCELLED",
+        note,
+        status: "APPROVED",
+        requestedBy: byUserId,
+        decidedBy: byUserId,
+        decidedAt: now,
+      },
+    ],
+    { session },
+  );
+  if (!refund) throw new Error("refund was not created");
+  await outbox("refund.approved", refund, {}, session);
+  return refund;
 };
 
 // POST /refunds: the customer asks; the seller or an admin decides

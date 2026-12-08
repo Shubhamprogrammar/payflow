@@ -57,6 +57,14 @@ export const PERMISSIONS = [
   "reconciliation:manage",
   // phase 10: operations status (queues, backlogs, stuck money)
   "system:monitor",
+  // bookings, notifications, analytics
+  "bookings:read-own",
+  // sellers: their stores' bookings (cancel, reschedule, complete, no-show)
+  "bookings:manage-own",
+  "bookings:manage",
+  "notifications:read-own",
+  "analytics:read-own",
+  "analytics:read-all",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -79,10 +87,21 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "settlements:manage",
   "reconciliation:manage",
   "system:monitor",
+  "bookings:manage",
+  "notifications:read-own",
+  "analytics:read-all",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  CUSTOMER: ["sellers:apply", "cart:use", "checkout:use", "orders:read-own", "refunds:request"],
+  CUSTOMER: [
+    "sellers:apply",
+    "cart:use",
+    "checkout:use",
+    "orders:read-own",
+    "refunds:request",
+    "bookings:read-own",
+    "notifications:read-own",
+  ],
   // sellers can shop too (but not from their own stores, see cart.service)
   SELLER: [
     "stores:manage-own",
@@ -96,6 +115,10 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     "refunds:review",
     "earnings:read-own",
     "settlements:read-own",
+    "bookings:read-own",
+    "bookings:manage-own",
+    "notifications:read-own",
+    "analytics:read-own",
   ],
   ADMIN: ADMIN_PERMISSIONS,
   // super admin can do everything
@@ -187,6 +210,21 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export const HOLD_STATUSES = ["HELD", "CONFIRMED", "RELEASED"] as const;
 export type HoldStatus = (typeof HOLD_STATUSES)[number];
 
+// a booking: HELD during checkout, CONFIRMED once paid (or RELEASED if not),
+// then CANCELLED (place given back, refunded), COMPLETED or NO_SHOW
+export const BOOKING_STATUSES = [
+  "HELD",
+  "CONFIRMED",
+  "RELEASED",
+  "CANCELLED",
+  "COMPLETED",
+  "NO_SHOW",
+] as const;
+export type BookingStatus = (typeof BOOKING_STATUSES)[number];
+export const BOOKING_ACTORS = ["CUSTOMER", "SELLER", "ADMIN", "SYSTEM"] as const;
+export type BookingActor = (typeof BOOKING_ACTORS)[number];
+export const BOOKING_LIMITS = { REASON_MAX_LENGTH: 500 };
+
 export const COUPON_KINDS = ["PERCENT", "FLAT"] as const;
 export type CouponKind = (typeof COUPON_KINDS)[number];
 
@@ -273,8 +311,9 @@ export const REFUND_REASONS = [
   "SERVICE_ISSUE",
   "DUPLICATE_PAYMENT",
   "OTHER",
-  // only set by the system for RECOVERY refunds
+  // only set by the system: RECOVERY refunds, and the refund of a cancelled booking
   "PAYMENT_RECOVERY",
+  "BOOKING_CANCELLED",
 ] as const;
 export type RefundReason = (typeof REFUND_REASONS)[number];
 
@@ -477,3 +516,37 @@ export const HEADERS = {
   // on cookie-authenticated endpoints blocks CSRF
   CSRF: "x-payflow-csrf",
 };
+
+// ---------- notifications ----------
+
+export const NOTIFICATION_TYPES = [
+  "ORDER_PAID",
+  "NEW_ORDER",
+  "REFUND_REQUESTED",
+  "REFUND_APPROVED",
+  "REFUND_SUCCEEDED",
+  "BOOKING_CANCELLED",
+  "BOOKING_RESCHEDULED",
+  "PAYOUT_PROCESSED",
+  "PAYOUT_FAILED",
+  "SELLER_APPROVED",
+  "SELLER_REJECTED",
+] as const;
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+export const EMAIL_DELIVERY_STATUSES = ["PENDING", "SENT", "FAILED", "SKIPPED"] as const;
+export const NOTIFICATION_LIMITS = {
+  // events older than this are not turned into notifications (a new install
+  // with old outbox events would otherwise mail everyone about the past)
+  EVENT_MAX_AGE_MS: 3 * 24 * 60 * 60 * 1000,
+  EMAIL_MAX_ATTEMPTS: 5,
+  // first retry after 1 minute, then doubling
+  EMAIL_RETRY_BASE_MS: 60_000,
+  // a claimed email not finished by then is free to claim again (crashed sender)
+  EMAIL_LOCK_MS: 2 * 60_000,
+};
+
+// ---------- analytics ----------
+
+export const ANALYTICS_INTERVALS = ["day", "week", "month"] as const;
+export type AnalyticsInterval = (typeof ANALYTICS_INTERVALS)[number];
+export const ANALYTICS_LIMITS = { MAX_WINDOW_DAYS: 366, DEFAULT_WINDOW_DAYS: 30, TOP_N: 5 };

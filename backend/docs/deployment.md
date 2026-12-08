@@ -132,6 +132,7 @@ The checks:
 - open reconciliation items
 - no completed reconciliation in 26 hours
 - a provider's circuit open
+- notification emails that failed every retry, or events that could not be notified
 - any queue with failed jobs
 
 ## CI

@@ -156,6 +156,13 @@ const envSchema = z.object({
   SETTLEMENT_SIMULATOR_SETTLE_SECONDS: z.coerce.number().int().min(0).max(604_800).default(60),
   // reconciliation of the previous day. default: every day 02:30
   RECONCILIATION_SCHEDULE: z.string().trim().min(9).max(100).default("30 2 * * *"),
+
+  // bookings: customers may cancel (refunded) or reschedule up to this many hours
+  // before the start; sellers and admins may cancel until the end
+  BOOKING_CANCEL_CUTOFF_HOURS: z.coerce.number().int().min(0).max(720).default(24),
+  BOOKING_MAX_RESCHEDULES: z.coerce.number().int().min(0).max(10).default(2),
+  // a confirmed booking nobody marked is completed this long after it ended
+  BOOKING_AUTO_COMPLETE_HOURS: z.coerce.number().int().min(1).max(720).default(48),
 });
 
 // reads env variables, checks them and returns one config object
@@ -346,6 +353,11 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
       holdDays: env.REFUND_WINDOW_DAYS,
     },
     reconciliation: { schedule: env.RECONCILIATION_SCHEDULE },
+    bookings: {
+      cancelCutoffHours: env.BOOKING_CANCEL_CUTOFF_HOURS,
+      maxReschedules: env.BOOKING_MAX_RESCHEDULES,
+      autoCompleteHours: env.BOOKING_AUTO_COMPLETE_HOURS,
+    },
   };
 };
 

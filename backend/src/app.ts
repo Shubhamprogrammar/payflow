@@ -13,13 +13,16 @@ import {
   securityHeaders,
 } from "./middlewares/security.middleware.js";
 import { adminRoutes } from "./routes/admin.routes.js";
+import { analyticsRoutes } from "./routes/analytics.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
+import { bookingRoutes } from "./routes/booking.routes.js";
 import { cartRoutes } from "./routes/cart.routes.js";
 import { checkoutRoutes } from "./routes/checkout.routes.js";
 import { commissionRoutes } from "./routes/commission.routes.js";
 import { couponRoutes } from "./routes/coupon.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
 import { earningsRoutes, ledgerRoutes } from "./routes/ledger.routes.js";
+import { notificationRoutes } from "./routes/notification.routes.js";
 import { orderRoutes } from "./routes/order.routes.js";
 import { paymentProviderRoutes } from "./routes/payment-provider.routes.js";
 import { paymentRoutes } from "./routes/payment.routes.js";
@@ -163,6 +166,9 @@ export const createApp = ({
   app.use(`${API_PREFIX}/payments`, paymentRoutes(paymentDeps));
   app.use(`${API_PREFIX}/payment-providers`, paymentProviderRoutes(paymentDeps));
   app.use(`${API_PREFIX}/refunds`, refundRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/bookings`, bookingRoutes(paymentDeps));
+  app.use(`${API_PREFIX}/notifications`, notificationRoutes(config));
+  app.use(`${API_PREFIX}/analytics`, analyticsRoutes(config));
   app.use(`${API_PREFIX}/webhook-events`, webhookEventRoutes(webhookDeps));
   app.use(`${API_PREFIX}/ledger`, ledgerRoutes(paymentDeps));
   app.use(`${API_PREFIX}/earnings`, earningsRoutes(settlementDeps));

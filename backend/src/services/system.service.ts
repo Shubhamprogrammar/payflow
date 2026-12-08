@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import type { Logger } from "../config/logger.js";
+import { Notification } from "../models/notification.model.js";
 import { OutboxEvent } from "../models/outbox-event.model.js";
 import { PaymentProviderConfig } from "../models/payment-provider-config.model.js";
 import { ReconciliationItem } from "../models/reconciliation-item.model.js";
@@ -102,6 +103,10 @@ export const getSystemStatus = async (queueStats?: QueueStats, now = new Date())
     ReconciliationRun.findOne({ status: "COMPLETED" }).sort({ finishedAt: -1 }).lean(),
     PaymentProviderConfig.find().lean(),
   ]);
+  const [emailsFailed, notifyFailing] = await Promise.all([
+    Notification.countDocuments({ "email.status": "FAILED" }),
+    OutboxEvent.countDocuments({ notifyError: mongoose.trusted({ $ne: null }) }),
+  ]);
 
   const lastRunAge = lastRun?.finishedAt ? now.getTime() - lastRun.finishedAt.getTime() : null;
   const checks: Check[] = [
@@ -119,6 +124,18 @@ export const getSystemStatus = async (queueStats?: QueueStats, now = new Date())
     check("transfers.stuck", transfersStuck, transfersStuck > 0, "Payouts INITIATED over a day"),
     check("transfers.unsent", transfersUnsent, transfersUnsent > 0, "Payouts not sent: rail down?"),
     check("reconciliation.open", openItems, openItems > 0, "Findings waiting for a person"),
+    check(
+      "notifications.email-failed",
+      emailsFailed,
+      emailsFailed > 0,
+      "Emails that failed every retry",
+    ),
+    check(
+      "notifications.failing",
+      notifyFailing,
+      notifyFailing > 0,
+      "Events that could not be notified",
+    ),
     // never run is fine on a new install; a run that stopped happening is not
     check(
       "reconciliation.last-run",

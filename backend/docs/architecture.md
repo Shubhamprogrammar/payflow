@@ -144,6 +144,12 @@ The expiry worker now calls `expireDueCheckout`: if a payment was started it rec
 - **Load tests** (`load-tests/`, k6 + a TypeScript seed): [load-testing.md](load-testing.md).
 - **Deployment:** `backend/render.yaml` (Render Blueprint), Dockerfile `HEALTHCHECK`, [deployment.md](deployment.md).
 
+### Bookings, notifications and analytics
+
+- **Bookings** ([bookings.md](bookings.md)): `booking.service` handles cancel, reschedule, complete and no-show, with pure rules in `utils/booking.ts`. A cancellation frees the slot and creates the line's refund in one transaction (`createBookingRefund` in `refund.service`), then sends it to the provider after the commit. The `complete-bookings` scheduler on the checkout-expiry queue completes what nobody marked.
+- **Notifications** ([notifications.md](notifications.md)): a second consumer of the outbox, next to the ledger publisher, with its own `notifiedAt`. `jobs/notification.job.ts` (sixth queue) turns events into notifications every 10 s and sends emails every 30 s. Payouts and seller decisions now write outbox events too.
+- **Analytics** ([analytics.md](analytics.md)): read-only aggregations in `analytics.service`, with bucketing and rates in `utils/analytics.ts`.
+
 ## Repository layout: two independent apps
 
 The repository root contains only `backend/` and `frontend/`. Each has its own `package.json`, lockfile, `node_modules`, TypeScript, ESLint and Prettier config, and is installed, run, tested and deployed from its own folder. **Nothing is shared at build time.**

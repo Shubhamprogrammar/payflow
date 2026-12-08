@@ -2,6 +2,82 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Bookings, notifications and analytics ✅ (2026-12-08)
+
+The three backend groups left after Phase 10 (master prompt features 8, 23, 24 and the `/bookings`, `/notifications`, `/analytics` endpoint groups).
+
+### Completed tasks
+
+- **Bookings** ([bookings.md](bookings.md)):
+  - Customer cancel and reschedule up to `BOOKING_CANCEL_CUTOFF_HOURS` (24) before the start; at most `BOOKING_MAX_RESCHEDULES` (2) moves.
+  - Seller and admin cancel and reschedule until the end; complete once started, no-show once ended.
+  - **A cancellation frees the place and refunds the line in one transaction** (`createBookingRefund`, reason `BOOKING_CANCELLED`). The refund is sent after the commit, and the refund job finishes it if the provider doesn't answer.
+  - Reschedules take the new place with the same conditional counter as checkout (never overbooked) and keep a history.
+  - The `complete-bookings` job completes what nobody marked, 48 h after the end.
+  - Bookings now link to their order line (`orderItemId`). Lists for customers, sellers and admins.
+- **Notifications** ([notifications.md](notifications.md)):
+  - A second consumer of the outbox (its own `notifiedAt`), so nothing that moved money is missed and email problems can't affect payments.
+  - 11 types: orders, refunds, bookings, payouts, seller decisions. In-app list, unread count, read one or all.
+  - Emails with claim-based sending, retries after 1/2/4/8 minutes, `FAILED` after 5, and a per-user opt-out (`notifyByEmail`).
+  - Payouts (`payout.processed` / `payout.failed`, in the transfer's transaction) and seller approval or rejection now write outbox events.
+  - New `notifications` queue (dispatch every 10 s, email every 30 s). Two new system-status checks.
+- **Analytics** ([analytics.md](analytics.md)):
+  - `GET /analytics/seller` (own data) and `GET /analytics/platform` (admins).
+  - Gross, refunded, net, commission net of reversals, seller earnings, average order, refund rate.
+  - Gap-free day / week / month series in the platform time zone; top products and sellers; booking rates.
+  - Payment success by provider and method; growth; payouts. One currency per report.
+- **Config:** `BOOKING_CANCEL_CUTOFF_HOURS`, `BOOKING_MAX_RESCHEDULES`, `BOOKING_AUTO_COMPLETE_HOURS` (`.env.example`, Compose, README).
+- **Permissions:** `bookings:read-own` (customer, seller), `bookings:manage-own` (seller), `bookings:manage` (admin), `notifications:read-own` (all), `analytics:read-own` (seller), `analytics:read-all` (admin).
+- **Docs:**
+  - new `bookings.md`, `notifications.md`, `analytics.md`
+  - API spec sections; the "planned groups" list is replaced (entitlements stay under `/orders`, routing under `/payment-providers`)
+  - database design, architecture, security, deployment
+  - `frontend/types/api.ts`
+
+### Files
+
+- Created:
+  - `src/services/{booking,notification,analytics}.service.ts`
+  - `src/controllers/{booking,notification,analytics}.controller.ts`
+  - `src/routes/{booking,notification,analytics}.routes.ts`
+  - `src/utils/{booking,notifications,analytics}.ts`
+  - `src/models/notification.model.ts`, `src/jobs/notification.job.ts`
+  - `tests/integration/{bookings,notifications,analytics}.test.ts`
+  - `tests/unit/bookings-notifications-analytics.test.ts`
+  - the three docs
+- Modified:
+  - `src/config/{constants,env}.ts`
+  - `src/models/{booking,user,outbox-event}.model.ts`
+  - `src/services/{checkout,refund,settlement,seller,system}.service.ts`
+  - `src/jobs/checkout-expiry.job.ts`, `src/app.ts`, `src/server.ts`
+  - `tests/helpers/paid-order.ts`, `tests/integration/settlements.test.ts`
+  - docs, `.env.example`, `docker-compose.yml`, README, `frontend/types/api.ts`
+
+### Tests executed (2026-12-08)
+
+| Check                                                             | Result                                                                           |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380/1 npm run check` (backend) | ✅ exit 0: format, typecheck, lint, 437 passed, build; coverage 88.4% statements |
+| Full suite, verbose                                               | ✅ 437 passed, 3 skipped (sandbox), 37 files                                     |
+| Frontend `tsc --noEmit`, `eslint types/api.ts`                    | ✅                                                                               |
+
+New tests: 29 in total.
+
+- **Unit (11):** booking rules, refund amount, notification wording and formatting, analytics buckets and rates, permissions.
+- **Integration, bookings (7).**
+- **Integration, notifications (7).**
+- **Integration, analytics (4):** expected numbers worked out by hand.
+- Two payout-event assertions were added to `settlements.test.ts`.
+
+One earlier full run had the 9 reconciliation tests fail together. The first test stalled for 21 s while the machine was busy, so its run was still `RUNNING` when the next tests started (409, "already running"). The file passed alone and in the next two full runs (227/227 integration, then 437/437). It is a load-timing effect in the test, not in the code, but it is noted here in case it shows up again.
+
+### Known issues / next
+
+- Bookings: no customer-facing "request a reschedule" flow for inside the cutoff; it goes through the store. A seller's reschedule doesn't ask the customer to accept.
+- Notifications: email only (no SMS or push). Wording is English only.
+- Analytics aggregates live on each request (fine for now; see analytics.md for when to cache).
+- **The frontend is the remaining large piece:** marketplace, checkout and the customer, seller and admin dashboards. Every API they need now exists, and the types are in `frontend/types/api.ts`.
+
 ## Phase 10: Production hardening ✅ (2026-12-08)
 
 Decisions taken at the start of the phase: **no CI** (the repository root stays `backend/` + `frontend/`; each app has `npm run check` instead), **Render** for the API, **k6** for load testing.

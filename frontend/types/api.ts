@@ -621,14 +621,15 @@ export type RefundReason =
   | "SERVICE_ISSUE"
   | "DUPLICATE_PAYMENT"
   | "OTHER"
-  | "PAYMENT_RECOVERY";
+  | "PAYMENT_RECOVERY"
+  | "BOOKING_CANCELLED";
 
 // POST /refunds and POST /refunds/issue (both need an Idempotency-Key header)
 export interface RefundRequest {
   readonly orderId: string;
   // leave out to refund everything that is left on the order
   readonly amountPaise?: number;
-  readonly reason: Exclude<RefundReason, "PAYMENT_RECOVERY">;
+  readonly reason: Exclude<RefundReason, "PAYMENT_RECOVERY" | "BOOKING_CANCELLED">;
   readonly note?: string;
 }
 
@@ -986,4 +987,156 @@ export interface SystemStatus {
     readonly to: string;
     readonly finishedAt: string | null;
   } | null;
+}
+
+// ---------- bookings ----------
+
+export type BookingStatus =
+  "HELD" | "CONFIRMED" | "RELEASED" | "CANCELLED" | "COMPLETED" | "NO_SHOW";
+export type BookingActor = "CUSTOMER" | "SELLER" | "ADMIN" | "SYSTEM";
+
+export interface Booking {
+  readonly id: string;
+  readonly orderId: string;
+  readonly productId: string;
+  readonly productTitle: string | null;
+  readonly storeId: string;
+  readonly sellerId: string;
+  readonly customerId: string;
+  readonly slotStart: string;
+  readonly slotEnd: string;
+  readonly status: BookingStatus;
+  readonly rescheduleCount: number;
+  readonly history: readonly {
+    readonly fromStart: string;
+    readonly toStart: string;
+    readonly by: BookingActor;
+    readonly at: string;
+  }[];
+  readonly confirmedAt: string | null;
+  readonly cancelledAt: string | null;
+  readonly cancelledBy: BookingActor | null;
+  readonly cancelReason: string | null;
+  // the refund made for the cancelled line, if any
+  readonly refundId: string | null;
+  readonly completedAt: string | null;
+  readonly completedBy: BookingActor | null;
+  readonly noShowAt: string | null;
+  readonly createdAt: string;
+}
+
+// ---------- notifications ----------
+
+export type NotificationType =
+  | "ORDER_PAID"
+  | "NEW_ORDER"
+  | "REFUND_REQUESTED"
+  | "REFUND_APPROVED"
+  | "REFUND_SUCCEEDED"
+  | "BOOKING_CANCELLED"
+  | "BOOKING_RESCHEDULED"
+  | "PAYOUT_PROCESSED"
+  | "PAYOUT_FAILED"
+  | "SELLER_APPROVED"
+  | "SELLER_REJECTED";
+
+export interface AppNotification {
+  readonly id: string;
+  readonly type: NotificationType;
+  readonly title: string;
+  readonly body: string;
+  // a path in this app
+  readonly link: string | null;
+  readonly readAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface NotificationPreferences {
+  readonly notifyByEmail: boolean;
+}
+
+// ---------- analytics ----------
+
+export interface AnalyticsSummary {
+  readonly orders: number;
+  readonly grossSalesPaise: number;
+  readonly refunds: number;
+  readonly refundedPaise: number;
+  readonly netSalesPaise: number;
+  readonly commissionPaise: number;
+  readonly taxPaise: number;
+  readonly sellerEarningsPaise: number;
+  readonly averageOrderPaise: number;
+  readonly refundRateBps: number;
+}
+
+export interface AnalyticsPeriod {
+  // start of the day / week (monday) / month, YYYY-MM-DD in the report's time zone
+  readonly period: string;
+  readonly orders: number;
+  readonly grossSalesPaise: number;
+  readonly refundedPaise: number;
+  readonly commissionPaise: number;
+  readonly netSalesPaise: number;
+}
+
+export interface BookingStats {
+  readonly upcoming: number;
+  readonly completed: number;
+  readonly cancelled: number;
+  readonly noShow: number;
+  readonly cancellationRateBps: number;
+  readonly noShowRateBps: number;
+}
+
+export interface TopProduct {
+  readonly productId: string;
+  readonly title: string;
+  readonly type: string;
+  readonly quantity: number;
+  readonly revenuePaise: number;
+}
+
+export interface AnalyticsWindow {
+  readonly from: string;
+  readonly to: string;
+  readonly interval: "day" | "week" | "month";
+  readonly currency: string;
+  readonly timezone: string;
+}
+
+// GET /analytics/seller
+export interface SellerAnalytics {
+  readonly window: AnalyticsWindow;
+  readonly summary: AnalyticsSummary;
+  readonly series: readonly AnalyticsPeriod[];
+  readonly topProducts: readonly TopProduct[];
+  readonly bookings: BookingStats;
+}
+
+// GET /analytics/platform
+export interface PlatformAnalytics extends SellerAnalytics {
+  readonly payments: {
+    readonly attempts: number;
+    readonly captured: number;
+    readonly failed: number;
+    readonly successRateBps: number;
+    readonly byProvider: readonly {
+      readonly provider: string;
+      readonly attempts: number;
+      readonly captured: number;
+      readonly failed: number;
+      readonly capturedPaise: number;
+      readonly successRateBps: number;
+    }[];
+    readonly byMethod: readonly { readonly method: string; readonly captured: number }[];
+  };
+  readonly topSellers: readonly {
+    readonly sellerId: string;
+    readonly storeName: string;
+    readonly orders: number;
+    readonly grossSalesPaise: number;
+  }[];
+  readonly growth: { readonly newCustomers: number; readonly newSellers: number };
+  readonly payouts: { readonly processed: number; readonly processedPaise: number };
 }

@@ -504,6 +504,16 @@ export const createCheckout = async (
       const expiresAt = new Date(now.getTime() + deps.config.checkout.ttlMinutes * 60_000);
       const checkoutId = new mongoose.Types.ObjectId();
       const orderDocs = [];
+      // each order line gets its id up front, so a booking can point at its line
+      const lineIds = new Map<object, mongoose.Types.ObjectId>();
+      const lineId = (item: object) => {
+        let id = lineIds.get(item);
+        if (!id) {
+          id = new mongoose.Types.ObjectId();
+          lineIds.set(item, id);
+        }
+        return id;
+      };
 
       for (const order of quote.orders) {
         const orderId = new mongoose.Types.ObjectId();
@@ -532,6 +542,7 @@ export const createCheckout = async (
                 {
                   checkoutId,
                   orderId,
+                  orderItemId: lineId(item),
                   customerId: user.id,
                   sellerId: item.product.sellerId,
                   storeId: item.product.storeId,
@@ -558,6 +569,7 @@ export const createCheckout = async (
           currency: quote.currency,
           status: "PENDING_PAYMENT" as const,
           items: order.items.map((item) => ({
+            _id: lineId(item),
             productId: item.product._id,
             type: item.product.type,
             title: item.product.title,

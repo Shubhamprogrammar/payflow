@@ -1,6 +1,7 @@
 import { Queue, Worker } from "bullmq";
 import type { Redis } from "ioredis";
 import type { Logger } from "../config/logger.js";
+import { autoCompleteBookings } from "../services/booking.service.js";
 import {
   expireDueCheckout,
   reconcileStuckPayments,
@@ -19,12 +20,15 @@ import {
 // paid): a paid checkout is fulfilled instead of expired.
 // - "reconcile-payments": every 2 minutes, finishes captures whose answer was
 //             lost (provider timeout, crash) without waiting for expiry.
+// - "complete-bookings": every 15 minutes, completes confirmed bookings nobody
+//             marked, BOOKING_AUTO_COMPLETE_HOURS after they ended.
 
 export const CHECKOUT_EXPIRY_QUEUE = "checkout-expiry";
 // tests pass their own prefix so they never touch a real queue
 const DEFAULT_PREFIX = "payflow:bull";
 const SWEEP_EVERY_MS = 60_000;
 const RECONCILE_EVERY_MS = 120_000;
+const COMPLETE_BOOKINGS_EVERY_MS = 15 * 60_000;
 
 interface ExpireJobData {
   checkoutId: string;
@@ -72,10 +76,17 @@ export const startCheckoutExpiryWorker = async (
     { name: "reconcile-payments" },
   );
 
+  await queue.upsertJobScheduler(
+    "complete-bookings",
+    { every: COMPLETE_BOOKINGS_EVERY_MS },
+    { name: "complete-bookings" },
+  );
+
   const worker = new Worker<ExpireJobData>(
     CHECKOUT_EXPIRY_QUEUE,
     async (job) => {
       if (job.name === "sweep") return { expired: await sweepDueCheckouts(paymentDeps) };
+      if (job.name === "complete-bookings") return autoCompleteBookings(paymentDeps);
       if (job.name === "reconcile-payments") {
         return { captured: await reconcileStuckPayments(paymentDeps) };
       }
@@ -85,11 +96,14 @@ export const startCheckoutExpiryWorker = async (
     { connection, prefix: queue.opts.prefix ?? DEFAULT_PREFIX, concurrency: 5 },
   );
 
-  worker.on("completed", (job, result: { expired?: number | boolean; captured?: number }) => {
-    if (result.expired || result.captured) {
-      logger.info({ job: job.name, result }, "Checkout/payment job done");
-    }
-  });
+  worker.on(
+    "completed",
+    (job, result: { expired?: number | boolean; captured?: number; completed?: number }) => {
+      if (result.expired || result.captured || result.completed) {
+        logger.info({ job: job.name, result }, "Checkout/payment job done");
+      }
+    },
+  );
   worker.on("failed", (job, error) => {
     const finalAttempt = job ? job.attemptsMade >= (job.opts.attempts ?? 1) : true;
     logger.error(

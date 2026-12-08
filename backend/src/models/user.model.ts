@@ -16,6 +16,9 @@ const userSchema = new Schema(
     // change/reset, "log out everywhere" and suspension.
     tokensValidAfter: { type: Date, default: null },
     lastLoginAt: { type: Date, default: null },
+    // notification emails (orders, refunds, bookings, payouts). account emails
+    // (verification, password reset) are always sent.
+    notifyByEmail: { type: Boolean, required: true, default: true },
   },
   { timestamps: true, strict: true },
 );
