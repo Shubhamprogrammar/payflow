@@ -296,7 +296,7 @@ export const nextStatus = (action: ProductAction, current: ProductStatus) => {
 // ---------- helpers ----------
 
 // a product the user owns. someone else's product answers 404.
-const getOwnedProduct = async (userId: string, productId: string) => {
+export const getOwnedProduct = async (userId: string, productId: string) => {
   const product = await Product.findOne({ _id: productId, ownerUserId: userId });
   if (!product) throw notFound("Product not found");
   return product;

@@ -52,6 +52,13 @@ export default tseslint.config(
     languageOptions: { globals: { rs: "readonly", db: "readonly", quit: "readonly" } },
   },
   {
+    // k6 scripts: run by k6 (not node), which provides these globals
+    files: ["load-tests/*.js"],
+    languageOptions: {
+      globals: { __ENV: "readonly", __VU: "readonly", __ITER: "readonly", open: "readonly" },
+    },
+  },
+  {
     files: ["**/*.mjs", "**/*.js"],
     ...tseslint.configs.disableTypeChecked,
   },

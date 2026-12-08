@@ -168,6 +168,10 @@ describe("payment orchestration (integration, fake razorpay + fake stripe)", () 
       expect(again.body.data.providerCheckout.clientSecret).toBe(b.checkout.clientSecret);
       const saved = await Payment.findById(b.paymentId).lean();
       expect(JSON.stringify(saved)).not.toContain("secret");
+      // nor in the stored idempotency answers (kept for a day)
+      const records = await IdempotencyRecord.find({ scope: "payments.start" }).lean();
+      expect(records.length).toBeGreaterThan(0);
+      expect(JSON.stringify(records)).not.toContain("_secret_");
     });
 
     it("follows the admin's settings and explains when nothing fits", async () => {

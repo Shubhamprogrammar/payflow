@@ -2,6 +2,159 @@
 
 > **Correction (2026-12-07):** the Phase 1 section below is the original record. Since then the code was restructured to the flat MVC layout (`routes → controllers → services → models`, plain functions, global `mongoose.connect`) and **Sentry was removed** (commit `97705cd`). Paths such as `apps/backend`, `instrument.ts`, `ErrorReporter`, `TransactionRunner` and "functional DI" no longer apply. See `architecture.md` for the current structure.
 
+## Phase 10: Production hardening ✅ (2026-12-08)
+
+Decisions taken at the start of the phase: **no CI** (the repository root stays `backend/` + `frontend/`; each app has `npm run check` instead), **Render** for the API, **k6** for load testing.
+
+### Completed tasks
+
+- **Security review:** an independent read of every route, service and config path. No critical issues; five real ones, all fixed and tested (details in [security.md](security.md#security-review-findings-and-fixes)):
+  1. Digital `accessDays` was never enforced. Download grants now expire.
+  2. `TRUST_PROXY=0` behind Render made every client share one rate-limit bucket. Production now refuses to start without it, and also refuses `http` CORS and frontend URLs for real hosts and insecure cookies.
+  3. The Stripe client secret was stored in idempotency answers. It is now stored as null.
+  4. The public readiness check leaked internal hostnames. Reasons now go only to the log.
+  5. Uploads were read before the ownership check. Ownership is now checked first.
+  - `npm audit --omit=dev`: 0 vulnerabilities in both apps.
+- **Production indexes:** `scripts/sync-indexes.ts` (`npm run db:indexes`, Render `preDeployCommand`). Production ran with `MONGODB_AUTO_INDEX=false`, but nothing built the indexes, so a fresh production database would have lacked the unique indexes that stop duplicate money operations. The script creates collections and indexes, and only reports extra indexes, never drops them.
+- **Docker / deployment:**
+  - `render.yaml` Blueprint (API + Key Value Redis, secrets as `sync: false`, generated JWT secret, cross-site cookie settings, pre-deploy index build)
+  - Dockerfile `HEALTHCHECK`
+  - Compose passes the Phase 9 variables, `RUN_WORKERS` and `TRUST_PROXY`
+  - `.dockerignore` keeps load tests out of the image
+  - [deployment.md](deployment.md) has first-deploy, every-deploy, rollback and scaling steps, plus the [ledger database role](security.md#ledger-database-role) for Atlas.
+- **Monitoring (Pino-based, no external tracker):** `GET /admin/system-status` (`system:monitor`) covers outbox, webhooks, refunds, payouts, reconciliation, provider circuits and BullMQ failed jobs. A watchdog logs `Operations check failed` every 5 minutes while any check fails; alert on it.
+- **Load testing** ([load-testing.md](load-testing.md)): k6 `browse.js` (catalogue) and `checkout-race.js` (100 customers, 10 lamps), with a TypeScript seed.
+  - **No overselling:** exactly 10 checkouts, 90 clean `409`s, 0 errors.
+  - Catalogue p95 of 125–155 ms at 100 shoppers.
+  - Findings documented: Argon2 login capacity (~12–13 logins/s per 4 cores) and single-SKU transaction contention.
+- **Tests:**
+  - coverage measured and locked in with thresholds (`npm run test:coverage`)
+  - a timing race in the checkout-expiry job test fixed (it counted the worker's own repeating sweep jobs)
+  - `npm run check` in both apps.
+- **Docs:**
+  - new `load-testing.md`
+  - updated deployment, security, architecture, API spec (system status, readiness), database design, idempotency
+  - both READMEs
+  - `frontend/types/api.ts`
+
+### Files
+
+- Created:
+  - `src/services/system.service.ts`
+  - `src/scripts/sync-indexes.ts`
+  - `render.yaml`
+  - `load-tests/{seed.ts,browse.js,checkout-race.js}`
+  - `tests/integration/{system-status,downloads}.test.ts`
+  - `docs/load-testing.md`
+- Modified:
+  - `src/server.ts`, `src/app.ts`
+  - `src/config/{env,constants}.ts`
+  - `src/controllers/{admin,health}.controller.ts`
+  - `src/routes/{admin,upload}.routes.ts`
+  - `src/middlewares/idempotency.middleware.ts`
+  - `src/models/download-grant.model.ts`
+  - `src/services/{payment,order,product}.service.ts`
+  - `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.gitignore`
+  - `package.json`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts`
+  - tests: `unit/{config,health}.test.ts`, `integration/{catalog,payment-orchestration,checkout-expiry-job}.test.ts`
+  - docs, READMEs
+  - `frontend/package.json` (`check`), `frontend/types/api.ts`
+
+### Tests executed (2026-12-08)
+
+| Check                                                                              | Result                                                                                                                                                      |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend `npm run check` (format, typecheck, lint, tests with Redis, build)         | ✅ exit 0: 408 passed, 3 skipped                                                                                                                            |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380/1 npx vitest run --coverage`                | ✅ 408 passed, 3 skipped (sandbox); statements 88.1%, branches 75.1%, functions 88.9%, lines 91.5% (CLI scripts excluded); thresholds 85 / 72 / 85 / 88 met |
+| Frontend `npm run check` (format, typecheck, lint, build)                          | ✅                                                                                                                                                          |
+| `docker build` of the backend image                                                | ✅                                                                                                                                                          |
+| `sync-indexes` from source and from `dist/` against the Compose MongoDB            | ✅ 32 models, 0 extra indexes; throwaway database dropped                                                                                                   |
+| k6 `browse.js` (100 VUs) and `checkout-race.js` (race, high stock, spread, single) | ✅ thresholds met (results in load-testing.md); load database dropped                                                                                       |
+
+### Known issues / next
+
+- **Not deployed from here:** the Render Blueprint, Atlas role and Vercel setup are written and checked locally (compose config, image build, index script) but have not been applied to a real Render account.
+- **Load numbers are from one laptop.** Re-run against staging.
+- **Single-SKU flash sales serialize on one document:** correct, but slow under a burst. Options are in load-testing.md.
+- **Razorpay Route** still needs Razorpay to activate it before real payouts.
+- **Not in the backend yet:** notifications, analytics, `/bookings` (cancel / reschedule / complete), `/entitlements` as its own group.
+- **Frontend:** only the landing and status pages exist. The marketplace, checkout and the customer, seller and admin dashboards (master prompt section 17) are the next big piece of work.
+
+**Next recommended milestone:** the frontend (marketplace, checkout and dashboards), then the remaining backend groups (notifications, analytics, bookings).
+
+## Phase 9: Settlements and reconciliation ✅ (2026-12-08)
+
+### Completed tasks
+
+- **Seller earnings from the ledger** ([settlement-engine.md](settlement-engine.md)): `SELLER_PAYABLE` split per currency into pending (refund window), in transit, held, available and deficit. Pure rules in `utils/settlement.ts`. `GET /earnings` shows the payout parts and `paidOutPaise`.
+- **Settlement batches:** weekly job (`SETTLEMENT_SCHEDULE`) or admin `POST /settlements` (`Idempotency-Key` required). Minimum payout threshold, skip reasons per seller, batch and transfers written in one transaction, then sent outside it.
+- **Transfers:** `CALCULATED → INITIATED → PROCESSED → SETTLED`, or `FAILED` / `REVERSED`. Conditional moves, each booked with its journal (`PAYOUT_INITIATED`, `PAYOUT_PROCESSED`, `PAYOUT_FAILED`, `PAYOUT_REVERSED`) in the same transaction. The seller payable only goes down at `PROCESSED`, so "calculated", "initiated", "processed" and "settled" stay distinct.
+- **Rails:** an internal payout simulator (default; pays nobody, has its own records) and the Razorpay Route adapter (direct transfers to linked accounts, INR, found by receipt after a lost reply). Route needs activation by Razorpay, documented.
+- **Failure handling:** no answer stays `INITIATED`; a lost reply is found by receipt; re-sent only when the rail clearly has nothing, at most 5 times; refusals and failures book `PAYOUT_FAILED` and the money is owed again; reversals book `PAYOUT_REVERSED`.
+- **Admin operations:** preview, batches, transfers, sync, cancel unsent, per-seller view, payout account, hold and release. All audited.
+- **Reconciliation** ([reconciliation.md](reconciliation.md)): payments, refunds, transfers and gateway settlement compared with the providers and the rail. Ten issue types, items to reprocess (reusing idempotent code) or resolve with a note, daily job plus manual runs, one run at a time, partial runs when a provider is down.
+- **Fixes made while testing:**
+  - `reconciliationRuns.errors` was a mongoose-reserved path (warning in every test run). It is stored as `failures`; the API still returns `errors`.
+  - A settled transfer reversed later was never looked at again. An admin sync and the reconciliation reprocess now re-check `SETTLED`.
+  - Reprocessing a fee item twice answered `409 different fee` although the fee was the same. It now answers "already booked".
+  - A transfer found after a lost reply kept its old `NO_ANSWER` error. It is cleared once the rail answers.
+  - Manual reconciliation runs are now audited with IP and request id.
+- **Docs:** new `settlement-engine.md`, `reconciliation.md`. Updated API spec, database design, architecture, security, `.env.example` (settlement variables were missing), `frontend/types/api.ts`.
+
+### Files
+
+- Created:
+  - `tests/unit/settlements.test.ts`
+  - `tests/integration/{settlements,reconciliation}.test.ts`
+  - `docs/{settlement-engine,reconciliation}.md`
+- Modified:
+  - `src/services/{settlement,reconciliation}.service.ts`
+  - `src/models/reconciliation-run.model.ts`
+  - `src/controllers/reconciliation.controller.ts`
+  - docs, `.env.example`, `frontend/types/api.ts`
+- Already in place from the previous session (committed in `97705cd`, now tested and documented): settlement and reconciliation models, services, controllers, routes, `jobs/settlement.job.ts`, `services/payout-simulator.ts`, Route functions in the Razorpay adapter.
+
+### Tests executed (2026-12-08)
+
+| Check                                                   | Result                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------- |
+| `npm run format:check` / `typecheck` / `lint` / `build` | ✅ clean / 0 errors / 0 problems / ✅                               |
+| `TEST_REDIS_URL=redis://127.0.0.1:6380/1 npm test`      | ✅ 399 passed, 3 skipped (sandbox, no Razorpay test keys), 30 files |
+| Frontend `tsc --noEmit` and `eslint types/api.ts`       | ✅                                                                  |
+
+New tests: 42 in total.
+
+- **Unit (22):** earnings split, batch plan reasons, transfer transitions, batch status, time-zone day key, payout journals, every reconciliation issue, the Route adapter, permissions.
+- **Integration, settlements (11):**
+  - pending → paid with every journal and the integrity check
+  - **duplicate settlement execution:** the scheduled job three times at once, concurrent manual batches, same-key replay
+  - lost reply found by receipt
+  - timeout → re-send → give up
+  - refused and failed payouts owed again
+  - reversal before and after settling
+  - hold and release
+  - permissions
+  - Route with a linked account
+  - unconfigured rail and cancel
+- **Integration, reconciliation (9):**
+  - a clean run
+  - a missing journal fixed by reprocess
+  - a fee found only in the report, booked once
+  - unknown money resolved with a note
+  - late gateway settlement
+  - transfer mismatches and a reversal after settling
+  - provider down
+  - one run at a time and stale-run recovery
+  - validation and permissions
+
+### Known issues / next
+
+- Razorpay Route can't be tested without an account with Route and direct transfers enabled. The adapter is unit tested against recorded request and response shapes only.
+- Route `partially_reversed` is not mapped (reported by reconciliation for a person).
+- Deferred: notifications, analytics, booking cancel/reschedule/complete.
+
+**Next recommended milestone:** Phase 10, production hardening.
+
 ## Phase 8: Financial engine ✅ (2026-12-07)
 
 ### Completed tasks

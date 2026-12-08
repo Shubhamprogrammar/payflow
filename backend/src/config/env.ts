@@ -38,7 +38,9 @@ const envSchema = z.object({
   REDIS_URL: z.string().regex(/^rediss?:\/\//, "REDIS_URL must start with redis:// or rediss://"),
 
   CORS_ORIGINS: corsOrigins.default(["http://localhost:3000"]),
-  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  // proxies in front of the app (render, a load balancer: 1). required in production,
+  // otherwise every client looks like the proxy and shares one rate-limit bucket
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
   REQUEST_BODY_LIMIT: z
     .string()
     .regex(/^\d+(b|kb|mb)$/i, "Use a size such as 100kb or 1mb")
@@ -219,6 +221,27 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
   if (env.REFRESH_COOKIE_SAME_SITE === "none" && !cookieSecure) {
     problems.push("  - REFRESH_COOKIE_SECURE: must be true when REFRESH_COOKIE_SAME_SITE=none");
   }
+  // production must not run with settings meant for a laptop
+  if (isProduction) {
+    if (env.TRUST_PROXY === undefined) {
+      problems.push(
+        "  - TRUST_PROXY: set it in production (1 behind render or one load balancer, 0 if nothing is in front)",
+      );
+    }
+    // plain http is only fine for a local smoke test of the production image
+    // (docker compose); a real host must use https
+    const insecure = (url: string) =>
+      url.startsWith("http://") && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url);
+    if (env.CORS_ORIGINS.some(insecure)) {
+      problems.push("  - CORS_ORIGINS: production origins must use https");
+    }
+    if (insecure(env.FRONTEND_URL)) {
+      problems.push("  - FRONTEND_URL: must use https in production (emails link to it)");
+    }
+    if (!cookieSecure) {
+      problems.push("  - REFRESH_COOKIE_SECURE: must not be false in production");
+    }
+  }
   if (problems.length > 0) {
     throw new Error(["Invalid environment configuration:", ...problems].join("\n"));
   }
@@ -236,7 +259,7 @@ export const loadConfig = (source: Record<string, string | undefined>) => {
     http: {
       host: env.HOST,
       port: env.PORT,
-      trustProxy: env.TRUST_PROXY,
+      trustProxy: env.TRUST_PROXY ?? 0,
       corsOrigins: env.CORS_ORIGINS,
       bodyLimit: env.REQUEST_BODY_LIMIT,
     },

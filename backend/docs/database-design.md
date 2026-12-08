@@ -257,6 +257,35 @@ One line: `journalId`, `accountId`, and copies of `accountCode`, `accountType`, 
 
 Projection of each seller's `SELLER_PAYABLE`: `sellerId`, `currency` (**unique together**), `balancePaise`, `creditsPaise`, `debitsPaise`, `entryCount`, `lastPostedAt`. Moved by `$inc` in the posting transaction; verified against and rebuilt from the entries on demand. Never the source of truth.
 
+## Phase 9 collections
+
+Design and rules: [settlement-engine.md](settlement-engine.md), [reconciliation.md](reconciliation.md). `sellers` gained `routeAccountId` (Razorpay linked account, `acc_...`) and `payoutHold` (`{ reason, by, at }` or null). The ledger gained the `SETTLEMENT_CLEARING` account and the `PAYOUT_INITIATED` / `PAYOUT_PROCESSED` / `PAYOUT_FAILED` / `PAYOUT_REVERSED` journal kinds (key `<KIND>:<transfer id>`).
+
+### `settlements` (`models/settlement.model.ts`)
+
+One payout batch: `key` (**unique**: `SCHEDULED:<local date>` or `MANUAL:<id>`, so the job's batch of a day exists once), `trigger`, `createdBy`, `status` (`PROCESSING` / `COMPLETED` / `COMPLETED_WITH_FAILURES`), the rules it was made with (`minPayoutPaise`, `holdDays`, `cutoffAt`), `totals` per currency, `skipped` (seller, currency, reason, amount), `counts` per transfer status, `completedAt`. Indexes `{ createdAt: -1 }`, `{ status, createdAt: -1 }`.
+
+### `transfers` (`models/transfer.model.ts`)
+
+Money to one seller in one batch: `settlementId`, `sellerId`, `currency`, `amountPaise` (≥ 1), `rail`, `accountId` (all immutable), `status`, `openKey` (`<sellerId>:<currency>` while `CALCULATED`/`INITIATED`, then null; **unique partial**: a seller is never in two open payouts), `providerTransferId` (**unique partial with rail**), `providerStatus`, `submitAttempts`, `lastSubmittedAt`, `lastSyncedAt`, `lastError`, and one timestamp per status. Indexes `{ settlementId }`, `{ sellerId, createdAt: -1 }`, `{ status, lastSyncedAt }` (the verify job), `{ createdAt: -1 }`.
+
+### `simulatedTransfers` (`models/simulated-transfer.model.ts`)
+
+The payout simulator's own side, playing a real rail: `providerTransferId` and `receipt` (both **unique**: a re-send returns the first), `accountId`, `amountPaise`, `currency`, `status` (`PENDING` / `PROCESSED` / `FAILED` / `REVERSED`), `settled`, `processedAt`, `settledAt`. Reconciliation compares `transfers` against it the same way it does against Razorpay.
+
+### `reconciliationRuns` (`models/reconciliation-run.model.ts`)
+
+`from`, `to`, `trigger`, `triggeredBy`, `status` (**unique partial on `RUNNING`**: one run at a time), `checked` per kind, `issues` per issue, `failures` (what could not be checked; the API calls it `errors`, but mongoose reserves that path name), `startedAt`, `finishedAt`.
+
+### `reconciliationItems` (`models/reconciliation-item.model.ts`)
+
+One finding, immutable except for its handling: `runId`, `kind`, `issue`, `provider`, `internalId`, `providerId`, both amounts and states, `currency`, `providerFeePaise`, `detail`; then `status` (`OPEN` / `RESOLVED` / `IGNORED`), `reprocessedAt`, `reprocessResult`, `resolvedBy`, `resolvedAt`, `note`. Indexes `{ runId, kind, issue }`, `{ status, createdAt: -1 }`, `{ internalId }`.
+
+## Phase 10 changes
+
+- `downloadGrants` gained `expiresAt` (payment time + the product's `accessDays`, null = no time limit, immutable). Grants made before it have no field and are treated as unlimited.
+- **Indexes in production:** the API runs with `MONGODB_AUTO_INDEX=false`. `npm run db:indexes` (`node dist/scripts/sync-indexes.js` in the image, Render's `preDeployCommand`) creates every collection and every declared index, and lists, but never drops, indexes no schema declares. Run it before a version that adds an index takes traffic: unique indexes guard money (idempotency keys, journal keys, open payouts).
+
 ## Planned collections (by phase)
 
 | Phase | Collections                                                                                                              |
@@ -268,4 +297,5 @@ Projection of each seller's `SELLER_PAYABLE`: `sellerId`, `currency` (**unique t
 | 6 ✅  | `idempotencyRecords`, `paymentProviderConfigs`                                                                           |
 | 7 ✅  | `webhookEvents`, `refunds` (`notifications` deferred: refund and payment events wait in the outbox)                      |
 | 8 ✅  | `ledgerAccounts`, `ledgerJournals`, `ledgerEntries`, `sellerBalances`                                                    |
-| 9     | `settlements`, `transfers`, `reconciliationRuns`, `reconciliationItems`                                                  |
+| 9 ✅  | `settlements`, `transfers`, `simulatedTransfers`, `reconciliationRuns`, `reconciliationItems`                            |
+| Later | `notifications` (outbox events wait for a consumer), analytics read models                                               |

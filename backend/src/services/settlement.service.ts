@@ -275,9 +275,10 @@ const failTransfer = async (
 const applyRailState = async (transfer: TransferDocument, pt: ProviderTransfer, now: Date) => {
   let t = transfer;
   if (t.providerStatus !== pt.status || !t.providerTransferId) {
+    // the rail answered, so an old "no answer" error no longer applies
     await Transfer.updateOne(
       { _id: t._id },
-      { $set: { providerStatus: pt.status, providerTransferId: pt.id } },
+      { $set: { providerStatus: pt.status, providerTransferId: pt.id, lastError: null } },
     );
     t = await reload(t);
   }
@@ -386,7 +387,9 @@ export const syncTransfer = async (
   now = new Date(),
 ) => {
   if (transfer.status === "CALCULATED") return sendTransfer(transfer, deps, now);
-  if (transfer.status !== "INITIATED" && transfer.status !== "PROCESSED") return transfer;
+  // SETTLED is only checked when asked (admin sync, reconciliation): the rail
+  // can still pull a settled transfer back. the job leaves it alone.
+  if (!["INITIATED", "PROCESSED", "SETTLED"].includes(transfer.status)) return transfer;
   await Transfer.updateOne({ _id: transfer._id }, { $set: { lastSyncedAt: now } });
   const rail = railCalls(transfer.rail, deps, now);
 

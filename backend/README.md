@@ -1,6 +1,6 @@
 # PayFlow API
 
-Express 5 + TypeScript modular monolith with a functional core. It uses MongoDB (replica set, for transactions) and Redis.
+Express 5 + TypeScript monolith with a flat MVC layout (routes → controllers → services → models). It uses MongoDB (replica set, for transactions), Redis and BullMQ.
 
 ## Run
 
@@ -20,19 +20,23 @@ Run the API itself in Docker as well: `docker compose up -d --build`.
 
 ## Commands
 
-| Command                      | What it does                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `npm run dev`                | Start with `tsx watch`, loading `.env`                                                                 |
-| `npm run build` / `start`    | Compile to `dist/` / run the compiled server                                                           |
-| `npm run typecheck`          | Strict TypeScript (source + tests)                                                                     |
-| `npm run lint`               | Type-aware ESLint                                                                                      |
-| `npm run format`             | Prettier                                                                                               |
-| `npm test`                   | Unit + integration tests                                                                               |
-| `npm run test:unit`          | Fast tests, no infrastructure needed                                                                   |
-| `npm run test:integration`   | Real MongoDB replica set (+ Redis when `TEST_REDIS_URL` is set)                                        |
-| `npm run test:sandbox`       | Real Razorpay test mode, needs `RAZORPAY_TEST_KEY_ID`/`_SECRET` (skipped otherwise)                    |
-| `npm run infra:up / down`    | Start / stop MongoDB and Redis containers                                                              |
-| `npm run create-super-admin` | Create (or promote) a super admin from `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME` |
+| Command                                           | What it does                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                                     | Start with `tsx watch`, loading `.env`                                                                 |
+| `npm run build` / `start`                         | Compile to `dist/` / run the compiled server                                                           |
+| `npm run typecheck`                               | Strict TypeScript (source + tests)                                                                     |
+| `npm run lint`                                    | Type-aware ESLint                                                                                      |
+| `npm run format`                                  | Prettier                                                                                               |
+| `npm test`                                        | Unit + integration tests                                                                               |
+| `npm run test:unit`                               | Fast tests, no infrastructure needed                                                                   |
+| `npm run test:integration`                        | Real MongoDB replica set (+ Redis when `TEST_REDIS_URL` is set)                                        |
+| `npm run test:sandbox`                            | Real Razorpay test mode, needs `RAZORPAY_TEST_KEY_ID`/`_SECRET` (skipped otherwise)                    |
+| `npm run infra:up / down`                         | Start / stop MongoDB and Redis containers                                                              |
+| `npm run create-super-admin`                      | Create (or promote) a super admin from `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME` |
+| `npm run db:indexes`                              | Build every model's indexes (production runs with `MONGODB_AUTO_INDEX=false`); never drops one         |
+| `npm run check`                                   | Everything CI would run: format check, typecheck, lint, tests, build                                   |
+| `npm run test:coverage`                           | Tests with coverage; fails under the thresholds in `vitest.config.ts`                                  |
+| `npm run load:seed` / `load:browse` / `load:race` | k6 load tests, see [docs/load-testing.md](docs/load-testing.md)                                        |
 
 Integration tests start an in-process replica set (`mongodb-memory-server`, which downloads `mongod` on first run). To use the Compose services instead:
 
@@ -53,7 +57,7 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `NODE_ENV`                                           | no       | `development`                      | `development` \| `test` \| `production`          |
 | `PORT` / `HOST`                                      | no       | `4000` / `0.0.0.0`                 |                                                  |
 | `CORS_ORIGINS`                                       | no       | `http://localhost:3000`            | Comma-separated bare origins; `*` is rejected    |
-| `TRUST_PROXY`                                        | no       | `0`                                | Proxy hops to trust for client IP                |
+| `TRUST_PROXY`                                        | **prod** | `0` outside prod                   | Proxy hops to trust for client IP (Render: `1`)  |
 | `REQUEST_BODY_LIMIT`                                 | no       | `100kb`                            |                                                  |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX`            | no       | `60000` / `300`                    | Per-IP global limit                              |
 | `MONGODB_AUTO_INDEX`                                 | no       | `true` outside prod                |                                                  |
@@ -87,6 +91,11 @@ See [.env.example](.env.example). Every variable is validated at startup.
 | `IDEMPOTENCY_TTL_HOURS`                              | no       | `24`                               | 1–168, how long Idempotency-Keys are kept        |
 | `RAZORPAY_WEBHOOK_SECRET` / `STRIPE_WEBHOOK_SECRET`  | no       | –                                  | Unset → that webhook endpoint answers 503        |
 | `REFUND_WINDOW_DAYS`                                 | no       | `30`                               | 1–365, days a customer can ask for a refund      |
+| `SETTLEMENT_PROVIDER`                                | no       | `SIMULATOR`                        | `RAZORPAY_ROUTE` pays sellers for real           |
+| `SETTLEMENT_MIN_PAYOUT_PAISE`                        | no       | `50000`                            | Smaller amounts roll over                        |
+| `SETTLEMENT_SCHEDULE` / `SETTLEMENT_TIMEZONE`        | no       | `0 6 * * 1` / `Asia/Kolkata`       | Payout batch cron and its time zone              |
+| `SETTLEMENT_SIMULATOR_SETTLE_SECONDS`                | no       | `60`                               | Simulator: processed → settled                   |
+| `RECONCILIATION_SCHEDULE`                            | no       | `30 2 * * *`                       | Daily reconciliation cron                        |
 
 ## Layout
 
@@ -98,17 +107,19 @@ src/
   controllers/   request handlers
   routes/        Express routers
   middlewares/   request id + logging, security + rate limit, auth (requireAuth/permissions), idempotency, uploads, errors
-  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds, ledger outbox publisher)
-  scripts/       one-off CLI scripts (create-super-admin)
+  jobs/          BullMQ queues and workers (checkout expiry + stuck payments, webhooks, refunds, ledger outbox publisher, settlements + reconciliation)
+  scripts/       one-off CLI scripts (create-super-admin, sync-indexes)
   utils/         errors, responses, money, validation schemas, slot generation, checkout pricing, payment state machine, gateway routing, refund split, double-entry ledger rules
   types/         API types, Express augmentation
   app.ts         createApp(options): builds the Express app, no I/O
   server.ts      connects MongoDB/Redis, starts the server, graceful shutdown
 tests/           unit/, integration/ and sandbox/ (real Razorpay test mode, opt-in)
+load-tests/      k6 scripts and their seed
 docker/          MongoDB replica-set bootstrap
+render.yaml      Render Blueprint (production)
 docs/            architecture, database, API, security, deployment, progress
 ```
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Ledger design](docs/ledger-design.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Progress](docs/implementation-progress.md)
+[Architecture](docs/architecture.md) · [Database design](docs/database-design.md) · [API specification](docs/api-specification.md) · [Payment lifecycle](docs/payment-lifecycle.md) · [Payment orchestration](docs/payment-orchestration.md) · [Idempotency](docs/idempotency.md) · [Webhook flow](docs/webhook-flow.md) · [Refund engine](docs/refund-engine.md) · [Ledger design](docs/ledger-design.md) · [Settlement engine](docs/settlement-engine.md) · [Reconciliation](docs/reconciliation.md) · [Security](docs/security.md) · [Deployment](docs/deployment.md) · [Load testing](docs/load-testing.md) · [Progress](docs/implementation-progress.md)

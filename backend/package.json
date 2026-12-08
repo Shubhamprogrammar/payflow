@@ -13,6 +13,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node --enable-source-maps dist/server.js",
     "create-super-admin": "tsx --env-file-if-exists=.env src/scripts/create-super-admin.ts",
+    "db:indexes": "tsx --env-file-if-exists=.env src/scripts/sync-indexes.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -21,9 +22,14 @@
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:sandbox": "vitest run --project sandbox",
+    "test:coverage": "vitest run --coverage",
+    "load:seed": "tsx --env-file-if-exists=.env.load load-tests/seed.ts",
+    "load:browse": "k6 run load-tests/browse.js",
+    "load:race": "k6 run load-tests/checkout-race.js",
     "test:watch": "vitest",
     "infra:up": "docker compose up -d mongo redis",
-    "infra:down": "docker compose down"
+    "infra:down": "docker compose down",
+    "check": "npm run format:check && npm run typecheck && npm run lint && npm test && npm run build"
   },
   "dependencies": {
     "argon2": "^0.45.2",

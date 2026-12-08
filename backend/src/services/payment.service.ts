@@ -566,17 +566,22 @@ const confirmCheckout = async (checkout: CheckoutDocument, now: Date, session: C
       null,
       { session },
     );
-    const limits = new Map(
-      products.map((p) => [p._id.toString(), p.digital?.downloadLimit ?? null]),
-    );
+    const byId = new Map(products.map((p) => [p._id.toString(), p.digital]));
+    // access days count from the payment
+    const paidAt = new Date();
     await DownloadGrant.create(
-      digital.map(({ order, item }) => ({
-        orderId: order._id,
-        orderItemId: item._id,
-        customerId: order.customerId,
-        productId: item.productId,
-        downloadLimit: limits.get(item.productId.toString()) ?? null,
-      })),
+      digital.map(({ order, item }) => {
+        const product = byId.get(item.productId.toString());
+        const days = product?.accessDays ?? null;
+        return {
+          orderId: order._id,
+          orderItemId: item._id,
+          customerId: order.customerId,
+          productId: item.productId,
+          downloadLimit: product?.downloadLimit ?? null,
+          expiresAt: days ? new Date(paidAt.getTime() + days * 86_400_000) : null,
+        };
+      }),
       { session, ordered: true },
     );
   }

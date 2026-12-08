@@ -115,6 +115,36 @@ describe("stores and products (integration)", () => {
       ).toBe(404);
     });
 
+    it("refuses uploads to another seller's store or product before reading the file", async () => {
+      const owner = await createSellerAndLogin(app);
+      const other = await createSellerAndLogin(app);
+      const store = await createStoreViaApi(app, owner.accessToken);
+      const product = await createProductViaApi(app, owner.accessToken, physicalProduct(store.id));
+      const before = files.uploads.length;
+      await request(app)
+        .post(`/api/v1/stores/${store.id}/logo`)
+        .set(bearer(other.accessToken))
+        .attach("file", PNG_1PX, "logo.png")
+        .expect(404);
+      await request(app)
+        .post(`/api/v1/products/${product.id}/images`)
+        .set(bearer(other.accessToken))
+        .attach("file", PNG_1PX, "a.png")
+        .expect(404);
+      await request(app)
+        .post("/api/v1/products/not-an-id/images")
+        .set(bearer(other.accessToken))
+        .attach("file", PNG_1PX, "a.png")
+        .expect(400);
+      expect(files.uploads.length).toBe(before);
+      // the owner still can
+      await request(app)
+        .post(`/api/v1/stores/${store.id}/logo`)
+        .set(bearer(owner.accessToken))
+        .attach("file", PNG_1PX, "logo.png")
+        .expect(200);
+    });
+
     it("hides a closed store and its products, and shows them again when reopened", async () => {
       const seller = await createSellerAndLogin(app);
       const store = await createStoreViaApi(app, seller.accessToken);

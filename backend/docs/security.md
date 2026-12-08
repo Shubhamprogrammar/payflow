@@ -170,18 +170,68 @@ If Redis is unavailable, the global limiter **fails open** (`passOnStoreError: t
 - Append-only is enforced in the application (mongoose middleware). Someone with direct database access can still change rows; the integrity check detects unbalanced or orphaned results. A database role without update/delete on the ledger collections is a Phase 10 hardening item.
 - Admins (`ledger:read`) see every seller's earnings and commissions; that is intended for finance operations.
 
+## Settlements and reconciliation (Phase 9)
+
+| Area                   | Control                                                                                                                                                                     | Where                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Pay only what is owed  | Payout amounts come from the ledger (`SELLER_PAYABLE`), less orders still in the refund window and open payouts; never from a request or from `sellerBalances` (tested)     | `utils/settlement.ts` `splitEarnings` |
+| Never pay twice        | Scheduled batch key per day (unique); `Idempotency-Key` on manual batches; unique `openKey` per seller and currency; the send is claimed by a conditional update (tested)   | `settlement.service.ts`               |
+| Not "paid" too early   | The seller payable only goes down when the rail says `processed`; a timeout is never a failure; a lost reply is found by receipt before any re-send (tested)                | `applyRailState`, `syncTransfer`      |
+| Payout destination     | Only admins set a seller's Route linked account (format checked, audited); sellers can't change where money goes                                                            | `setPayoutAccount`                    |
+| Admin controls audited | Manual batches, cancels, holds, releases, payout account changes, reconciliation runs, reprocess and resolve are all written to `auditLogs` with IP and request id (tested) | `recordAudit`                         |
+| Seller data            | `/settlements/mine` resolves the seller from the token; every other settlement endpoint needs `settlements:manage` (tested)                                                 | `settlement.routes.ts`                |
+| Reconciliation is safe | Runs only read from providers; reprocess reuses idempotent code and refuses anything that would invent money (unknown payments, different fees need a person) (tested)      | `reconciliation.service.ts`           |
+
+### Known trade-offs (Phase 9)
+
+- The simulator is the default rail. It is clearly labelled (`rail: SIMULATOR`) and pays nobody; production with real payouts needs `SETTLEMENT_PROVIDER=RAZORPAY_ROUTE` and Route activated by Razorpay.
+- Razorpay `POST /transfers` has no idempotency key. A lost reply is handled by searching for our receipt first and waiting 2 minutes before re-sending, which covers normal delays but not a rail that shows a transfer hours late.
+
+## Production hardening (Phase 10)
+
+### Security review findings and fixes
+
+An independent read-through of every route, service and config path (2026-12-08). Nothing critical: authorization, ownership, mass assignment, injection, JWT/refresh handling, webhook signatures and amount checks were confirmed sound. Five issues were found, all fixed and tested:
+
+| Severity | Issue                                                                                                                                                                                                     | Fix                                                                                                                                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Medium   | A digital product's `accessDays` was shown to buyers but never enforced: download links kept working forever                                                                                              | `downloadGrants.expiresAt` = payment + `accessDays`; the atomic download update requires it to be in the future; `409` "expired", and an expired attempt uses no download (`tests/integration/downloads.test.ts`) |
+| Medium   | `TRUST_PROXY` defaulted to 0 in production: behind Render every client has the proxy's IP, so one attacker's 20 bad logins locked everyone out (one shared rate-limit bucket), and audit IPs were useless | Production refuses to start unless `TRUST_PROXY` is set explicitly; also refuses plain-`http` CORS and frontend URLs for real hosts, and `REFRESH_COOKIE_SECURE=false` (`tests/unit/config.test.ts`)              |
+| Low      | The Stripe `client_secret` was kept for a day in `idempotencyRecords.responseBody` (the stored answer to `POST /payments`), contradicting "never stored"                                                  | The middleware stores the answer with every `clientSecret` set to null. A replay gets null, and a new request fetches a fresh secret (tested)                                                                     |
+| Low      | `GET /health/ready` (public) returned the raw dependency error, which can name internal hosts and ports                                                                                                   | The public answer says only which dependency is down; the reason goes to the log                                                                                                                                  |
+| Low      | Uploads read up to 10 MB into memory before checking that the store or product belongs to the caller                                                                                                      | An ownership check runs before multer: `404` before the body is read, nothing stored (tested)                                                                                                                     |
+
+Also checked: `npm audit --omit=dev` reports 0 vulnerabilities in both apps (2026-12-08).
+
+### Ledger database role
+
+Append-only is enforced by the models. On Atlas, the API's database user can also be denied updates and deletes on the ledger at the database level, so a bug or a leaked credential can't rewrite history. Atlas privileges only add up, so grant update and delete per collection rather than database-wide. Create the role in Atlas (Database Access → Custom Roles):
+
+| Resource                                                                                                   | Actions                                                                               |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| database `payflow` (all collections)                                                                       | `find`, `insert`, `createCollection`, `createIndex`, `listCollections`, `listIndexes` |
+| `payflow.<collection>` for **every collection except** `ledgerAccounts`, `ledgerJournals`, `ledgerEntries` | `update`, `remove`                                                                    |
+
+Every other collection needs `update` and `remove` (`users`, `sessions`, `orders`, `payments`, `transfers`, `idempotencyRecords` and so on). Their names are in [database-design.md](database-design.md), and `db.getCollectionNames()` lists them. A collection added later needs its line. TTL deletes (sessions, idempotency records) are done by the server, not the user, so they keep working.
+
+### Known trade-offs (Phase 10)
+
+- Test payment keys (`rzp_test_`, `sk_test_`) are allowed in production, so a demo deploy can run without a verified merchant account. Check the keys before taking real customers.
+- Every 4xx is logged at `warn` (the request logger). Under a flash sale, the sold-out `409`s add many warn lines; filter on `msg` for alerts.
+
 ## Planned controls
 
-| Phase | Control                                                  |
-| ----- | -------------------------------------------------------- |
-| 2 ✅  | Done, see above                                          |
-| 3 ✅  | Done, see above                                          |
-| 4 ✅  | Done, see above                                          |
-| 5 ✅  | Done, see above                                          |
-| 6 ✅  | Done, see above                                          |
-| 7 ✅  | Done, see above                                          |
-| 8 ✅  | Done, see above                                          |
-| 10    | Dependency auditing in CI, security review, load testing |
+| Phase | Control                                                                                                                                                         |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2 ✅  | Done, see above                                                                                                                                                 |
+| 3 ✅  | Done, see above                                                                                                                                                 |
+| 4 ✅  | Done, see above                                                                                                                                                 |
+| 5 ✅  | Done, see above                                                                                                                                                 |
+| 6 ✅  | Done, see above                                                                                                                                                 |
+| 7 ✅  | Done, see above                                                                                                                                                 |
+| 8 ✅  | Done, see above                                                                                                                                                 |
+| 9 ✅  | Done, see above                                                                                                                                                 |
+| 10 ✅ | Security review and fixes, dependency audit, load testing, production config checks, ledger role (above). No CI by decision ([deployment.md](deployment.md#ci)) |
 
 ## Never
 

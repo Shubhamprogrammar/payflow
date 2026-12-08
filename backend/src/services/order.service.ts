@@ -181,6 +181,8 @@ export const getMyDownloadUrl = async (
       orderItemId: item._id,
       customerId: userId,
       revokedAt: null,
+      // still inside the product's access period (null = no limit)
+      $or: [{ expiresAt: null }, { expiresAt: mongoose.trusted({ $gt: now }) }],
       $expr: mongoose.trusted({
         $or: [{ $eq: ["$downloadLimit", null] }, { $lt: ["$downloadsUsed", "$downloadLimit"] }],
       }),
@@ -191,6 +193,9 @@ export const getMyDownloadUrl = async (
   if (!grant) {
     const existing = await DownloadGrant.findOne({ orderItemId: item._id, customerId: userId });
     if (existing?.revokedAt) throw conflict("Download access was removed after a refund");
+    if (existing?.expiresAt && existing.expiresAt <= now) {
+      throw conflict("Download access for this item has expired");
+    }
     if (existing) {
       throw conflict("You have used all the downloads for this item");
     }

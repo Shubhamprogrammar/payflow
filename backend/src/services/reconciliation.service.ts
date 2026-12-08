@@ -400,7 +400,7 @@ const toRunResponse = (r: RunRow) => ({
   status: r.status,
   checked: (r.checked ?? {}) as Record<string, number>,
   issues: (r.issues ?? {}) as Record<string, number>,
-  errors: r.errors,
+  errors: r.failures,
   startedAt: r.startedAt.toISOString(),
   finishedAt: iso(r.finishedAt),
 });
@@ -412,6 +412,7 @@ export const runReconciliation = async (
   user: AuthUser | null,
   deps: SettlementDeps,
   now = new Date(),
+  meta: RequestMeta | null = null,
 ) => {
   // a run left RUNNING by a crashed process would block every later one
   await ReconciliationRun.updateMany(
@@ -421,7 +422,7 @@ export const runReconciliation = async (
         $lt: new Date(now.getTime() - RECONCILIATION_LIMITS.STALE_RUN_MS),
       }),
     },
-    { $set: { status: "FAILED", finishedAt: now, errors: ["Stopped: the process ended"] } },
+    { $set: { status: "FAILED", finishedAt: now, failures: ["Stopped: the process ended"] } },
   );
   let runRow: RunRow;
   try {
@@ -442,13 +443,13 @@ export const runReconciliation = async (
     await ReconciliationItem.insertMany(findings.map((f) => ({ ...f, runId: runRow._id })));
     const issues: Record<string, number> = {};
     for (const f of findings) issues[f.issue] = (issues[f.issue] ?? 0) + 1;
-    runRow.set({ status: "COMPLETED", checked, issues, errors, finishedAt: new Date() });
+    runRow.set({ status: "COMPLETED", checked, issues, failures: errors, finishedAt: new Date() });
     await runRow.save();
   } catch (error) {
     deps.logger.error({ err: error, runId: runRow._id }, "Reconciliation run failed");
     runRow.set({
       status: "FAILED",
-      errors: [error instanceof Error ? error.message : "failed"],
+      failures: [error instanceof Error ? error.message : "failed"],
       finishedAt: new Date(),
     });
     await runRow.save();
@@ -460,6 +461,8 @@ export const runReconciliation = async (
       targetType: "ReconciliationRun",
       targetId: runRow._id.toString(),
       metadata: { from: window.from.toISOString(), to: window.to.toISOString() },
+      ip: meta?.ip ?? null,
+      requestId: meta?.requestId ?? null,
     });
   }
   return toRunResponse(runRow);
@@ -576,10 +579,13 @@ const reprocessOne = async (item: ReconciliationItemDocument, deps: SettlementDe
       item.currency as CurrencyCode,
       item.providerFeePaise,
     );
-    if (!booked?.created) {
-      throw conflict("The ledger already has a different fee: correct it with a ledger adjustment");
+    if (booked?.created) return `Fee ${item.providerFeePaise} booked`;
+    // already there: fine if it is the same fee (a second click), not if it differs
+    const existing = await LedgerJournal.findOne({ key: `GATEWAY_FEE:${item.providerId}` }).lean();
+    if (existing?.totalPaise === item.providerFeePaise) {
+      return `Fee ${item.providerFeePaise} already booked`;
     }
-    return `Fee ${item.providerFeePaise} booked`;
+    throw conflict("The ledger already has a different fee: correct it with a ledger adjustment");
   }
   if (!item.internalId) throw needsPerson();
   if (kind === "PAYMENT") {

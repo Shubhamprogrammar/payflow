@@ -6,7 +6,9 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      exclude: ["src/server.ts", "src/types/**"],
+      exclude: ["src/server.ts", "src/types/**", "src/scripts/**"],
+      // a little under today's numbers (Phase 10): a drop fails `npm run test:coverage`
+      thresholds: { statements: 85, branches: 72, functions: 85, lines: 88 },
     },
     projects: [
       {

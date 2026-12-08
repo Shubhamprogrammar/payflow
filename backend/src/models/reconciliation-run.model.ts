@@ -13,8 +13,9 @@ const reconciliationRunSchema = new Schema(
     // records compared per kind, and findings per issue
     checked: { type: Schema.Types.Mixed, default: {} },
     issues: { type: Schema.Types.Mixed, default: {} },
-    // providers that could not be asked (the run is then partial)
-    errors: { type: [String], default: [] },
+    // providers that could not be asked (the run is then partial).
+    // not called "errors": mongoose keeps that name for validation errors
+    failures: { type: [String], default: [] },
     startedAt: { type: Date, required: true },
     finishedAt: { type: Date, default: null },
   },

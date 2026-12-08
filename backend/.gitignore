@@ -14,3 +14,7 @@ coverage/
 
 # Local uploads / private storage (digital products, Phase 3+)
 storage/
+
+# load test data (users with a known password) and k6 output
+load-tests/.seed.json
+load-tests/results/

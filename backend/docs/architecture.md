@@ -129,6 +129,21 @@ The expiry worker now calls `expireDueCheckout`: if a payment was started it rec
 - `ProviderPayment` gained `feePaise` (Razorpay `fee`, Stripe expanded `balance_transaction`), carried in the `payment.captured` outbox event.
 - `server.ts` now runs four queues and workers: `checkout-expiry`, `webhooks`, `refunds`, `ledger`.
 
+### Settlements and reconciliation (Phase 9)
+
+- **Payouts** ([settlement-engine.md](settlement-engine.md)): `settlement.service` reads what each seller is owed from the ledger (`SELLER_PAYABLE`), plans a batch with the pure rules in `utils/settlement.ts`, writes the batch and its transfers in one transaction, then sends each transfer over a rail outside any transaction. Every transfer status move is a conditional update booked with its journal in the same transaction (`bookJournals`).
+- **Rails:** the payout simulator (`services/payout-simulator.ts`, records in `simulatedTransfers`) or Razorpay Route (`createTransfer` / `fetchTransfer` / `listTransfers` on `PaymentProvider`; Stripe refuses them). The settlement service treats both alike.
+- **Reconciliation** ([reconciliation.md](reconciliation.md)): `reconciliation.service` gathers our payments, refunds and transfers for a window and the providers' records (API reads plus the settlement report, `fetchSettlementItems`). The pure `utils/reconciliation.ts` decides what does not match, and each finding becomes an item. "Reprocess" reuses the normal idempotent code (`reconcilePayment`, `syncRefundNow`, `syncTransfer`, `publishOutbox`, `bookMissingFee`).
+- `server.ts` now runs five queues and workers: `checkout-expiry`, `webhooks`, `refunds`, `ledger`, `settlements`. The `settlements` queue has three schedulers: `settle` (weekly), `verify` (every 2 minutes), `reconcile` (daily).
+
+### Production hardening (Phase 10)
+
+- **Operations status** (`services/system.service.ts`): one function reads every backlog that should stay near zero (outbox, webhooks, refunds, payouts, reconciliation, provider circuits, BullMQ failed jobs). It serves `GET /admin/system-status`, and `server.ts` runs it every 5 minutes as a watchdog that logs one `warn` line when a check fails. `createApp({ queueStats })` takes the queue reader, so tests pass a fake.
+- **Indexes:** `scripts/sync-indexes.ts` imports every model file and builds their indexes, since production doesn't build them on start-up.
+- **Config guard rails:** `config/env.ts` refuses production starts with settings meant for a laptop (see security.md, Phase 10).
+- **Load tests** (`load-tests/`, k6 + a TypeScript seed): [load-testing.md](load-testing.md).
+- **Deployment:** `backend/render.yaml` (Render Blueprint), Dockerfile `HEALTHCHECK`, [deployment.md](deployment.md).
+
 ## Repository layout: two independent apps
 
 The repository root contains only `backend/` and `frontend/`. Each has its own `package.json`, lockfile, `node_modules`, TypeScript, ESLint and Prettier config, and is installed, run, tested and deployed from its own folder. **Nothing is shared at build time.**

@@ -64,9 +64,11 @@ describe("health routes", () => {
     const response = await request(app).get("/api/v1/health/ready");
     expect(response.status).toBe(503);
     expect(response.body.data.status).toBe("not_ready");
-    expect(response.body.data.checks.redis).toMatchObject({
+    // which one is down, but not why: the reason can name internal hosts
+    expect(response.body.data.checks.redis).toEqual({
       status: "down",
-      error: "ECONNREFUSED",
+      latencyMs: expect.any(Number) as unknown,
     });
+    expect(JSON.stringify(response.body)).not.toContain("ECONNREFUSED");
   });
 });

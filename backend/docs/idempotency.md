@@ -26,7 +26,8 @@ The key is 8–128 characters of `[A-Za-z0-9_-]`; a UUID is recommended. Keys be
    - **`IN_PROGRESS` with an expired lock:** the earlier request died, so this one takes it over.
 3. **Run** the handler. The answer is **saved before it is sent**, so a retry that arrives right after the response already finds it.
 4. **Only final answers are stored:** any status below 500 except `409` and `429`. A `5xx`, `409` or `429` frees the key, so the client can retry with the same key and the operation really runs again.
-5. **Expiry:** a TTL index on `expiresAt` deletes records after `IDEMPOTENCY_TTL_HOURS` (default 24).
+5. **No secrets are stored:** every `clientSecret` in the answer (Stripe's PaymentIntent secret) is saved as null. A replay returns null there, and the browser starts again with a new key, which fetches a fresh secret for the same PaymentIntent (Phase 10).
+6. **Expiry:** a TTL index on `expiresAt` deletes records after `IDEMPOTENCY_TTL_HOURS` (default 24).
 
 Nothing is kept in memory, so this works across any number of API instances.
 

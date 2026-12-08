@@ -73,8 +73,12 @@ describe.skipIf(!redisUrl)("checkout expiry job (bullmq + redis)", () => {
     const schedule = scheduleCheckoutExpiry(queue);
     await schedule(checkout._id.toString(), checkout.expiresAt);
     await schedule(checkout._id.toString(), checkout.expiresAt);
-    // the same job id: bullmq kept one job
-    expect(await queue.getDelayedCount()).toBe(1);
+    // the same job id: bullmq kept one job. (only "expire" jobs are counted: the
+    // worker's repeating sweep jobs sit in the delayed list too, depending on timing)
+    const delayed = await queue.getDelayed();
+    expect(delayed.filter((j) => j.name === "expire").map((j) => j.id)).toEqual([
+      `expire-${checkout._id.toString()}`,
+    ]);
 
     expect(await waitForStatus(checkout._id.toString(), "EXPIRED")).toBe(true);
   });

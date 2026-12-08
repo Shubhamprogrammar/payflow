@@ -15,6 +15,9 @@ const prodExtras = {
   CLOUDINARY_API_SECRET: "abc",
   RAZORPAY_KEY_ID: "rzp_live_abc123",
   RAZORPAY_KEY_SECRET: "live-secret",
+  TRUST_PROXY: "1",
+  CORS_ORIGINS: "https://payflow.example.com",
+  FRONTEND_URL: "https://payflow.example.com",
 };
 
 describe("loadConfig", () => {
@@ -105,5 +108,26 @@ describe("loadConfig", () => {
       expect(message).toMatch(/PORT/);
       expect(message).not.toContain(secret);
     }
+  });
+
+  it("refuses laptop settings in production", () => {
+    const prod = { ...base, NODE_ENV: "production", ...prodExtras };
+    expect(loadConfig(prod).http.trustProxy).toBe(1);
+    const noProxy: Record<string, string> = { ...prod };
+    delete noProxy.TRUST_PROXY;
+    expect(() => loadConfig(noProxy)).toThrow(/TRUST_PROXY: set it in production/);
+    expect(loadConfig({ ...noProxy, NODE_ENV: "development" }).http.trustProxy).toBe(0);
+    expect(() => loadConfig({ ...prod, CORS_ORIGINS: "http://payflow.example.com" })).toThrow(
+      /CORS_ORIGINS/,
+    );
+    expect(() => loadConfig({ ...prod, FRONTEND_URL: "http://payflow.example.com" })).toThrow(
+      /FRONTEND_URL/,
+    );
+    // a local smoke test of the production image (docker compose) still boots
+    const local = { CORS_ORIGINS: "http://localhost:3000", FRONTEND_URL: "http://localhost:3000" };
+    expect(loadConfig({ ...prod, ...local }).http.corsOrigins).toEqual(["http://localhost:3000"]);
+    expect(() => loadConfig({ ...prod, REFRESH_COOKIE_SECURE: "false" })).toThrow(
+      /REFRESH_COOKIE_SECURE: must not be false/,
+    );
   });
 });

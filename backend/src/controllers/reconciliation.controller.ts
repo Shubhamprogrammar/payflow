@@ -21,7 +21,18 @@ export const createReconciliationController = (deps: SettlementDeps) => {
   // POST /reconciliation/runs: compare one window now
   const start = async (req: Request, res: Response) => {
     const { body } = validateRequest(req, { body: runWindowSchema });
-    sendSuccess(res, 201, await runReconciliation(body, "MANUAL", getAuth(res), deps));
+    sendSuccess(
+      res,
+      201,
+      await runReconciliation(
+        body,
+        "MANUAL",
+        getAuth(res),
+        deps,
+        new Date(),
+        getRequestMeta(req, res),
+      ),
+    );
   };
 
   // GET /reconciliation/runs

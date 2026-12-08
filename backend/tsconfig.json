@@ -27,5 +27,5 @@
     "noEmit": true,
     "sourceMap": true
   },
-  "include": ["src", "tests", "vitest.config.ts"]
+  "include": ["src", "tests", "load-tests", "vitest.config.ts"]
 }

@@ -1,0 +1,109 @@
+# Render Blueprint for the PayFlow API (Phase 10). See docs/deployment.md.
+#
+# This file lives in backend/ (the repo root only holds backend/ and frontend/).
+# When you create the Blueprint in the Render dashboard, set "Blueprint file path"
+# to backend/render.yaml.
+#
+# What it makes:
+#   payflow-api    a Docker web service built from backend/Dockerfile. It also runs
+#                  the background workers (RUN_WORKERS=true); every job is safe to
+#                  run on several instances at once.
+#   payflow-redis  Render Key Value (Redis-compatible) for rate limits and BullMQ.
+# MongoDB is not on Render: use a MongoDB Atlas replica set (transactions need one)
+# and paste its connection string into MONGODB_URI.
+#
+# Values marked `sync: false` are secrets: Render asks for them when the Blueprint
+# is first applied and never stores them in this file.
+
+services:
+  - type: web
+    name: payflow-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # singapore is the closest region to India
+    region: singapore
+    plan: starter
+    healthCheckPath: /api/v1/health/ready
+    # build the indexes before the new version takes traffic (idempotency keys,
+    # journal keys and open payouts rely on unique indexes)
+    preDeployCommand: node dist/scripts/sync-indexes.js
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      # render's proxy is the one hop in front of the app
+      - key: TRUST_PROXY
+        value: "1"
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_AUTO_INDEX
+        value: "false"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: payflow-redis
+          property: connectionString
+      - key: RUN_WORKERS
+        value: "true"
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      # the web app (vercel) and the api (onrender.com) are different sites, so the
+      # refresh cookie must be SameSite=None; Secure. refresh/logout still need the
+      # CSRF header, which another site cannot send.
+      - key: REFRESH_COOKIE_SAME_SITE
+        value: none
+      - key: REFRESH_COOKIE_SECURE
+        value: "true"
+      # e.g. https://payflow.vercel.app (comma-separate several origins)
+      - key: CORS_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      # optional: leave empty to run with razorpay only
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      # SIMULATOR pays nobody. switch to RAZORPAY_ROUTE once Razorpay has
+      # activated Route and direct transfers on the account.
+      - key: SETTLEMENT_PROVIDER
+        value: SIMULATOR
+      - key: SETTLEMENT_TIMEZONE
+        value: Asia/Kolkata
+
+  - type: keyvalue
+    name: payflow-redis
+    region: singapore
+    plan: starter
+    # bullmq loses jobs if redis evicts keys
+    maxmemoryPolicy: noeviction
+    # reachable only from services in this render account
+    ipAllowList: []

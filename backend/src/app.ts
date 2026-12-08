@@ -38,6 +38,7 @@ import { buildPaymentDeps, createPaymentProviders } from "./services/payment-pro
 import { createPayoutSimulator, type PayoutSimulator } from "./services/payout-simulator.js";
 import type { PaymentProvider } from "./services/providers/payment-provider.js";
 import { createCloudinaryStorage, type FileStorage } from "./services/storage.service.js";
+import type { QueueStats } from "./services/system.service.js";
 import type { EnqueueWebhook } from "./services/webhook.service.js";
 
 interface AppOptions {
@@ -62,6 +63,8 @@ interface AppOptions {
   enqueueWebhook?: EnqueueWebhook;
   // the payout simulator; server.ts shares one with the worker, tests steer it
   payoutSimulator?: PayoutSimulator;
+  // reads the job queues for GET /admin/system-status (server.ts); tests pass a fake
+  queueStats?: QueueStats;
 }
 
 // builds the express app. it does not connect to anything, server.ts does that,
@@ -78,6 +81,7 @@ export const createApp = ({
   paymentProviders,
   enqueueWebhook,
   payoutSimulator,
+  queueStats,
 }: AppOptions) => {
   const app = express();
   const authDeps = {
@@ -166,7 +170,7 @@ export const createApp = ({
   app.use(`${API_PREFIX}/reconciliation`, reconciliationRoutes(settlementDeps));
   app.use(`${API_PREFIX}/coupons`, couponRoutes(config));
   app.use(`${API_PREFIX}/commissions`, commissionRoutes(config));
-  app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps));
+  app.use(`${API_PREFIX}/admin`, adminRoutes(marketplaceDeps, queueStats));
 
   // these two must stay last
   app.use(notFoundHandler);

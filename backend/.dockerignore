@@ -7,3 +7,5 @@ coverage
 tests
 docs
 docker
+load-tests
+render.yaml

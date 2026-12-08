@@ -10,10 +10,17 @@ export const createHealthController = (checks: HealthChecks, timeoutMs: number) 
   };
 
   // GET /health/ready -> 200 if mongo/redis are up, 503 if not (load balancer stops sending traffic)
-  const ready = async (_req: Request, res: Response) => {
+  // this url is public: the reason a check failed (hostnames, ip:port) only goes
+  // to the log, the response says which dependency is down
+  const ready = async (req: Request, res: Response) => {
     const report = await getReadiness(checks, timeoutMs);
+    const publicChecks: typeof report.checks = {};
+    for (const [name, check] of Object.entries(report.checks)) {
+      if (check.error) req.log.warn({ check: name, reason: check.error }, "Readiness check failed");
+      publicChecks[name] = { status: check.status, latencyMs: check.latencyMs };
+    }
     res.setHeader("Cache-Control", "no-store");
-    sendSuccess(res, report.status === "ready" ? 200 : 503, report);
+    sendSuccess(res, report.status === "ready" ? 200 : 503, { ...report, checks: publicChecks });
   };
 
   return { live, ready };

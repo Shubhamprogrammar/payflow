@@ -19,6 +19,14 @@ const isFinalAnswer = (status: number) => status < 500 && status !== 409 && stat
 
 // makes a POST safe to retry: the same Idempotency-Key never runs the operation twice.
 // mount after requireAuth (keys belong to a user).
+// answers are kept in the database for a day; a stripe client secret must not be.
+// a replay then gets null, and the browser starts again with a new key, which
+// fetches a fresh secret for the same payment intent.
+const withoutSecrets = (value: unknown): unknown =>
+  JSON.parse(
+    JSON.stringify(value ?? null, (key, v: unknown) => (key === "clientSecret" ? null : v)),
+  );
+
 export const idempotency =
   (scope: string, deps: { config: AppConfig; logger: Logger }, options = { required: false }) =>
   async (req: Request, res: Response, next: NextFunction) => {
@@ -73,7 +81,7 @@ export const idempotency =
     res.json = (value: unknown) => {
       sent = true;
       const save = isFinalAnswer(res.statusCode)
-        ? completeIdempotencyKey(recordId, res.statusCode, value)
+        ? completeIdempotencyKey(recordId, res.statusCode, withoutSecrets(value))
         : releaseIdempotencyKey(recordId);
       save
         .catch((error: unknown) => {

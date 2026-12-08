@@ -15,6 +15,8 @@ const downloadGrantSchema = new Schema(
     lastDownloadedAt: { type: Date, default: null },
     // set when the order is fully refunded: no more downloads
     revokedAt: { type: Date, default: null },
+    // from the product's accessDays at payment; null = no time limit
+    expiresAt: { type: Date, default: null, immutable: true },
   },
   { timestamps: true, strict: true, collection: "downloadGrants" },
 );

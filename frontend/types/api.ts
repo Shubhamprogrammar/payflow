@@ -40,6 +40,7 @@ export type ApiResponse<TData> = ApiSuccess<TData> | ApiFailure;
 export interface DependencyHealth {
   readonly status: "up" | "down";
   readonly latencyMs: number;
+  // no longer sent by the api (phase 10: the reason is logged, not shown publicly)
   readonly error?: string;
 }
 
@@ -716,7 +717,11 @@ export type JournalKind =
   | "LATE_PAYMENT"
   | "RECOVERY_REFUND"
   | "ADJUSTMENT"
-  | "REVERSAL";
+  | "REVERSAL"
+  | "PAYOUT_INITIATED"
+  | "PAYOUT_PROCESSED"
+  | "PAYOUT_FAILED"
+  | "PAYOUT_REVERSED";
 
 // GET /ledger/accounts (admin)
 export interface LedgerAccount {
@@ -797,4 +802,188 @@ export interface SellerEarnings {
   // what the platform owes the seller now
   readonly balancePaise: number;
   readonly lastPostedAt: string | null;
+  // where the balance stands for payout (phase 9)
+  readonly pendingPaise: number;
+  readonly availablePaise: number;
+  readonly heldPaise: number;
+  readonly inTransitPaise: number;
+  readonly deficitPaise: number;
+  readonly paidOutPaise: number;
+}
+
+// ---------- settlements and reconciliation (phase 9) ----------
+
+export type PayoutRail = "SIMULATOR" | "RAZORPAY_ROUTE";
+export type TransferStatus =
+  "CALCULATED" | "INITIATED" | "PROCESSED" | "SETTLED" | "FAILED" | "REVERSED";
+export type SettlementStatus = "PROCESSING" | "COMPLETED" | "COMPLETED_WITH_FAILURES";
+export type PayoutSkipReason =
+  | "SELLER_NOT_APPROVED"
+  | "ON_HOLD"
+  | "PAYOUT_IN_PROGRESS"
+  | "NO_PAYOUT_ACCOUNT"
+  | "RAIL_UNAVAILABLE"
+  | "NOTHING_AVAILABLE"
+  | "BELOW_MINIMUM";
+
+export interface Transfer {
+  readonly id: string;
+  readonly settlementId: string;
+  readonly sellerId: string;
+  readonly currency: string;
+  readonly amountPaise: number;
+  readonly rail: PayoutRail;
+  readonly accountId: string | null;
+  readonly status: TransferStatus;
+  readonly providerTransferId: string | null;
+  readonly providerStatus: string | null;
+  readonly submitAttempts: number;
+  readonly lastError: { readonly code: string | null; readonly description: string | null } | null;
+  readonly initiatedAt: string | null;
+  readonly processedAt: string | null;
+  readonly settledAt: string | null;
+  readonly failedAt: string | null;
+  readonly reversedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PayoutSkip {
+  readonly sellerId: string;
+  readonly currency: string;
+  readonly reason: PayoutSkipReason;
+  readonly availablePaise: number;
+}
+
+export interface Settlement {
+  readonly id: string;
+  readonly key: string;
+  readonly trigger: "SCHEDULED" | "MANUAL";
+  readonly createdBy: string | null;
+  readonly status: SettlementStatus;
+  readonly minPayoutPaise: number;
+  readonly holdDays: number;
+  readonly cutoffAt: string;
+  readonly totals: readonly {
+    readonly currency: string;
+    readonly amountPaise: number;
+    readonly transfers: number;
+  }[];
+  readonly skipped: readonly PayoutSkip[];
+  readonly counts: Partial<Record<TransferStatus, number>>;
+  readonly completedAt: string | null;
+  readonly createdAt: string;
+}
+
+// GET /settlements/:id and POST /settlements
+export interface SettlementWithTransfers extends Settlement {
+  readonly transfers: readonly Transfer[];
+}
+
+export interface SettlementPreview {
+  readonly cutoffAt: string;
+  readonly transfers: readonly {
+    readonly sellerId: string;
+    readonly currency: string;
+    readonly amountPaise: number;
+    readonly rail: PayoutRail;
+    readonly accountId: string | null;
+  }[];
+  readonly skipped: readonly PayoutSkip[];
+}
+
+export interface SellerPayouts {
+  readonly sellerId: string;
+  readonly routeAccountId: string | null;
+  readonly payoutHold: { readonly reason: string; readonly by: string; readonly at: string } | null;
+  readonly earnings: readonly {
+    readonly currency: string;
+    readonly balancePaise: number;
+    readonly pendingPaise: number;
+    readonly inTransitPaise: number;
+    readonly heldPaise: number;
+    readonly availablePaise: number;
+    readonly deficitPaise: number;
+    readonly paidOutPaise: number;
+  }[];
+}
+
+export type ReconciliationKind = "PAYMENT" | "REFUND" | "TRANSFER" | "SETTLEMENT";
+export type ReconciliationIssue =
+  | "MISSING_INTERNAL"
+  | "MISSING_PROVIDER"
+  | "DUPLICATE"
+  | "AMOUNT_MISMATCH"
+  | "STATUS_MISMATCH"
+  | "DELAYED"
+  | "UNMATCHED_REFUND"
+  | "UNMATCHED_TRANSFER"
+  | "FEE_MISMATCH"
+  | "MISSING_JOURNAL";
+export type RecordState = "DONE" | "PENDING" | "FAILED";
+
+export interface ReconciliationRun {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly trigger: "SCHEDULED" | "MANUAL";
+  readonly triggeredBy: string | null;
+  readonly status: "RUNNING" | "COMPLETED" | "FAILED";
+  readonly checked: Partial<Record<ReconciliationKind, number>>;
+  readonly issues: Partial<Record<ReconciliationIssue, number>>;
+  // what could not be checked (a provider down): the run is partial
+  readonly errors: readonly string[];
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+}
+
+export interface ReconciliationItem {
+  readonly id: string;
+  readonly runId: string;
+  readonly kind: ReconciliationKind;
+  readonly issue: ReconciliationIssue;
+  readonly provider: string;
+  readonly internalId: string | null;
+  readonly providerId: string | null;
+  readonly internalAmountPaise: number | null;
+  readonly providerAmountPaise: number | null;
+  readonly internalState: RecordState | null;
+  readonly providerState: RecordState | null;
+  readonly currency: string | null;
+  readonly providerFeePaise: number | null;
+  readonly detail: string;
+  readonly status: "OPEN" | "RESOLVED" | "IGNORED";
+  readonly reprocessedAt: string | null;
+  readonly reprocessResult: string | null;
+  readonly resolvedBy: string | null;
+  readonly resolvedAt: string | null;
+  readonly note: string | null;
+  readonly createdAt: string;
+}
+
+// ---------- operations (phase 10) ----------
+
+// GET /admin/system-status (system:monitor)
+export interface SystemStatus {
+  readonly status: "ok" | "warn";
+  readonly checkedAt: string;
+  readonly checks: readonly {
+    readonly name: string;
+    readonly status: "ok" | "warn";
+    readonly value: number;
+    readonly detail: string;
+  }[];
+  readonly queues: readonly {
+    readonly name: string;
+    readonly waiting: number;
+    readonly active: number;
+    readonly delayed: number;
+    readonly failed: number;
+  }[];
+  readonly lastReconciliation: {
+    readonly id: string;
+    readonly from: string;
+    readonly to: string;
+    readonly finishedAt: string | null;
+  } | null;
 }

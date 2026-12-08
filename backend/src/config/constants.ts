@@ -55,6 +55,8 @@ export const PERMISSIONS = [
   "settlements:manage",
   "settlements:read-own",
   "reconciliation:manage",
+  // phase 10: operations status (queues, backlogs, stuck money)
+  "system:monitor",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -76,6 +78,7 @@ const ADMIN_PERMISSIONS: Permission[] = [
   "ledger:read",
   "settlements:manage",
   "reconciliation:manage",
+  "system:monitor",
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
