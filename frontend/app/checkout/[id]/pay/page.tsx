@@ -44,6 +44,7 @@ export default function PayPage() {
   const [method, setMethod] = useState<PaymentMethod | "">("");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [session, setSession] = useState<StartPaymentResponse | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   // one key per method: pressing pay again replays the same provider order
   const startKeys = useRef(new Map<string, string>());
   const switchKey = useRef<string | null>(null);
@@ -234,6 +235,19 @@ export default function PayPage() {
     }
   };
 
+  // give the held stock and slots back. the server refuses while a payment is being confirmed.
+  const cancelCheckout = async () => {
+    setCancelling(true);
+    try {
+      await checkoutApi.cancel(id);
+      await checkout.refetch();
+    } catch (error) {
+      setPhase({ kind: "failed", message: errorMessage(error) });
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const busy = phase.kind === "starting" || phase.kind === "verifying";
   const showStripe =
     phase.kind === "provider" &&
@@ -348,6 +362,18 @@ export default function PayPage() {
               onClick={() => setPhase({ kind: "idle" })}
             >
               Choose another way
+            </Button>
+          )}
+
+          {(phase.kind === "idle" || phase.kind === "failed") && (
+            <Button
+              tone="ghost"
+              size="sm"
+              className="w-full"
+              busy={cancelling}
+              onClick={cancelCheckout}
+            >
+              Cancel this checkout
             </Button>
           )}
 

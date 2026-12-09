@@ -153,3 +153,35 @@ export function RunsList({ onOpenRun }: { onOpenRun: (runId: string) => void }) 
     </QueryState>
   );
 }
+
+// the run whose mismatches are on screen
+export function RunBanner({ runId, onClear }: { runId: string; onClear: () => void }) {
+  const query = useQuery({
+    queryKey: ["admin", "recon", "run", runId],
+    queryFn: () => reconciliationApi.getRun(runId),
+  });
+  return (
+    <QueryState query={query}>
+      {(run) => (
+        <div className="border-ink bg-cobalt-soft mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border-2 px-4 py-3">
+          <div>
+            <p className="font-display text-lg font-bold">
+              Run {formatDate(run.from)} → {formatDate(run.to)}
+            </p>
+            <p className="text-ink-soft font-mono text-[11px] uppercase">
+              {humanize(run.trigger)} · started {formatDateTime(run.startedAt)} ·{" "}
+              {Object.values(run.checked).reduce((a, b) => a + (b ?? 0), 0)} checked ·{" "}
+              {Object.values(run.issues).reduce((a, b) => a + (b ?? 0), 0)} issues
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Stamp status={run.status} />
+            <Button tone="paper" size="sm" onClick={onClear}>
+              Show all runs
+            </Button>
+          </div>
+        </div>
+      )}
+    </QueryState>
+  );
+}

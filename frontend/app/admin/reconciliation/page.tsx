@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { LedgerTabs } from "@/components/admin/ledger-filter-bar";
 import { ReconItems } from "@/components/admin/recon-items";
-import { RunsList, StartRun } from "@/components/admin/recon-runs";
+import { RunBanner, RunsList, StartRun } from "@/components/admin/recon-runs";
 import { PageHeader } from "@/components/ui/page-header";
 
 export default function ReconciliationPage() {
@@ -30,7 +30,10 @@ export default function ReconciliationPage() {
         }}
       />
       {tab === "items" ? (
-        <ReconItems runId={runId} />
+        <>
+          {runId && <RunBanner runId={runId} onClear={() => setRunId(undefined)} />}
+          <ReconItems runId={runId} />
+        </>
       ) : (
         <RunsList
           onOpenRun={(id) => {

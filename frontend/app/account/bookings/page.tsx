@@ -56,6 +56,7 @@ export default function MyBookingsPage() {
                   <BookingTicket
                     key={booking.id}
                     booking={booking}
+                    detailsHref={`/account/bookings/${booking.id}`}
                     actions={<BookingActions booking={booking} />}
                   />
                 ))}

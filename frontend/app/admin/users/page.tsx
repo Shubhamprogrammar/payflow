@@ -1,6 +1,7 @@
 "use client";
 
 import type { User, UserRole, UserStatus } from "@/types/api";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ReasonDialog } from "@/components/admin/reason-dialog";
@@ -127,7 +128,9 @@ export default function AdminUsersPage() {
                   cell: (u) => (
                     <div>
                       <p className="font-bold">
-                        {u.name}
+                        <Link href={`/admin/users/${u.id}`} className="hover:underline">
+                          {u.name}
+                        </Link>
                         {u.id === me?.id && <span className="text-rose ml-1 text-xs">(you)</span>}
                       </p>
                       <p className="text-ink-soft text-xs">{u.email}</p>

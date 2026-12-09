@@ -141,7 +141,10 @@ function Ticket({
           <Link href={`/seller/orders/${booking.orderId}`} className="underline">
             order {shortId(booking.orderId)}
           </Link>
-          {booking.rescheduleCount > 0 && ` · moved ${booking.rescheduleCount}×`}
+          {booking.rescheduleCount > 0 && ` · moved ${booking.rescheduleCount}×`} ·{" "}
+          <Link href={`/seller/bookings/${booking.id}`} className="underline">
+            details
+          </Link>
         </p>
         {booking.cancelReason && (
           <p className="mt-1 text-xs">

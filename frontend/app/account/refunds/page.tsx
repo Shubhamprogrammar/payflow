@@ -58,7 +58,17 @@ export default function MyRefundsPage() {
               rows={data.items}
               rowKey={(refund) => refund.id}
               columns={[
-                { header: "Asked", cell: (refund) => formatDate(refund.createdAt) },
+                {
+                  header: "Asked",
+                  cell: (refund) => (
+                    <Link
+                      href={`/account/refunds/${refund.id}`}
+                      className="font-bold underline underline-offset-4"
+                    >
+                      {formatDate(refund.createdAt)}
+                    </Link>
+                  ),
+                },
                 {
                   header: "Order",
                   cell: (refund) =>

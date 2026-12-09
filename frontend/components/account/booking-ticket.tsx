@@ -23,10 +23,12 @@ export function BookingTicket({
   booking,
   actions,
   compact,
+  detailsHref,
 }: {
   booking: Booking;
   actions?: ReactNode;
   compact?: boolean;
+  detailsHref?: string;
 }) {
   const start = new Date(booking.slotStart);
   const end = new Date(booking.slotEnd);
@@ -78,6 +80,11 @@ export function BookingTicket({
             >
               View order
             </Link>
+            {detailsHref && (
+              <Link href={detailsHref} className="text-xs font-bold underline underline-offset-4">
+                Details
+              </Link>
+            )}
             {actions}
           </div>
         </div>

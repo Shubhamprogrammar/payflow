@@ -1,6 +1,7 @@
 "use client";
 
 import type { Booking, BookingStatus } from "@/types/api";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ReasonDialog } from "@/components/admin/reason-dialog";
@@ -130,7 +131,9 @@ export default function AdminBookingsPage() {
                   header: "Slot",
                   cell: (b) => (
                     <div>
-                      <p className="font-bold">{formatDateTime(b.slotStart)}</p>
+                      <Link href={`/admin/bookings/${b.id}`} className="font-bold hover:underline">
+                        {formatDateTime(b.slotStart)}
+                      </Link>
                       <p className="text-ink-soft font-mono text-[11px]">
                         until {formatTime(b.slotEnd)}
                         {b.rescheduleCount > 0 && ` · moved ${b.rescheduleCount}×`}

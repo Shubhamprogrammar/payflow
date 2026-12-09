@@ -23,7 +23,7 @@ export const TRANSFER_STATUSES: readonly TransferStatus[] = [
   "REVERSED",
 ];
 
-function TransferActions({ transfer }: { transfer: Transfer }) {
+export function TransferActions({ transfer }: { transfer: Transfer }) {
   const invalidate = [["admin", "settlements"]] as const;
   const sync = useAction(() => settlementsApi.syncTransfer(transfer.id), {
     success: (t) => `Transfer is ${humanize(t.status).toLowerCase()}`,
@@ -60,6 +60,7 @@ export function TransferTable({ transfers }: { transfers: readonly Transfer[] })
     <DataTable
       rows={transfers}
       rowKey={(row) => row.id}
+      rowHref={(row) => `/admin/settlements/transfers/${row.id}`}
       empty={<EmptyState title="No transfers" />}
       columns={[
         {

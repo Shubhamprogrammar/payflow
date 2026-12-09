@@ -40,6 +40,8 @@ import type {
   UserStatus,
   WebhookEvent,
   OwnerProduct,
+  ProductStatus,
+  ProductType,
 } from "@/types/api";
 import { toQuery } from "@/lib/api-client";
 import { http } from "@/lib/http";
@@ -74,6 +76,10 @@ export const moderationApi = {
   suspendStore: (id: string, reason: string) =>
     http.post<Store>(`/stores/${id}/suspend`, { reason }),
   reinstateStore: (id: string) => http.post<Store>(`/stores/${id}/reinstate`),
+  // every product, also drafts and blocked ones
+  products: (
+    query: Paging & { status?: ProductStatus; type?: ProductType; storeId?: string } = {},
+  ) => http.page<OwnerProduct>(`/admin/products${toQuery(query)}`),
   blockProduct: (id: string, reason: string) =>
     http.post<OwnerProduct>(`/products/${id}/block`, { reason }),
   unblockProduct: (id: string) => http.post<OwnerProduct>(`/products/${id}/unblock`),
@@ -277,6 +283,7 @@ export const settlementsApi = {
   transfers: (
     query: Paging & { status?: TransferStatus; sellerId?: string; settlementId?: string } = {},
   ) => http.page<Transfer>(`/settlements/transfers${toQuery(query)}`),
+  transfer: (id: string) => http.get<Transfer>(`/settlements/transfers/${id}`),
   syncTransfer: (id: string) => http.post<Transfer>(`/settlements/transfers/${id}/sync`),
   cancelTransfer: (id: string) => http.post<Transfer>(`/settlements/transfers/${id}/cancel`),
   seller: (sellerId: string) => http.get<SellerPayouts>(`/settlements/sellers/${sellerId}`),

@@ -69,16 +69,17 @@ export function DashboardShell({
   if (!roles.includes(state.user.role)) {
     return (
       <div className="mx-auto max-w-xl px-6 py-20">
+        {/* do not name the room: a customer has no reason to know the admin area exists */}
         <EmptyState
-          title={`${room} isn't for this account`}
+          title="This page isn't available"
           action={
             <ButtonLink href={HOME_FOR_ROLE[state.user.role]} tone="marigold">
-              Go to your room →
+              Take me back →
             </ButtonLink>
           }
         >
-          You are signed in as {state.user.role.toLowerCase().replace("_", " ")}, and this room
-          belongs to another kind of account.
+          Your account doesn&apos;t have access to this page. If you think this is a mistake, sign
+          in with a different account.
         </EmptyState>
       </div>
     );
