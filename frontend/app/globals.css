@@ -1,36 +1,107 @@
 @import "tailwindcss";
 
 /*
- * PayFlow design tokens. A restrained fintech palette: ink neutrals, one brand
- * accent, and semantic status colours. Components reference tokens, never raw hex.
+ * "Bazaar Press": PayFlow looks like a printed market zine, not a dashboard.
+ * Warm paper, heavy ink, and four risograph spot colours. Components use these
+ * tokens, never raw hex.
  */
 @theme {
-  --font-sans:
-    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
-    sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
+  --font-mono: var(--font-space-mono), ui-monospace, Menlo, monospace;
 
-  --color-ink-950: #0b1120;
-  --color-ink-900: #111a2e;
-  --color-ink-700: #33415c;
-  --color-ink-500: #64748b;
-  --color-ink-300: #cbd5e1;
-  --color-ink-200: #e2e8f0;
-  --color-ink-100: #f1f5f9;
-  --color-ink-50: #f8fafc;
+  /* paper and ink */
+  --color-paper: #f5efe2;
+  --color-paper-deep: #ebe2cf;
+  --color-paper-dark: #ddd1b8;
+  --color-card: #fffaf0;
+  --color-ink: #1d1a16;
+  --color-ink-soft: #4a443b;
+  --color-ink-faint: #8a8172;
 
-  --color-brand-700: #0f5f5c;
-  --color-brand-600: #0d7a74;
-  --color-brand-500: #12978f;
-  --color-brand-100: #d7f3f0;
-  --color-brand-50: #eefaf8;
+  /* riso spot colours */
+  --color-rose: #ff4f8b;
+  --color-rose-soft: #ffd6e5;
+  --color-cobalt: #2c4bff;
+  --color-cobalt-soft: #d7ddff;
+  --color-marigold: #ffc531;
+  --color-marigold-soft: #fff0c2;
+  --color-mint: #12a16a;
+  --color-mint-soft: #ccf1df;
+  --color-tomato: #e5432b;
+  --color-tomato-soft: #ffd9d1;
 
-  --color-success-600: #15803d;
-  --color-success-50: #f0fdf4;
-  --color-danger-600: #b91c1c;
-  --color-danger-50: #fef2f2;
-  --color-warning-600: #b45309;
-  --color-warning-50: #fffbeb;
+  /* kept so the existing status page still renders */
+  --color-ink-950: #1d1a16;
+  --color-ink-900: #1d1a16;
+  --color-ink-700: #4a443b;
+  --color-ink-500: #8a8172;
+  --color-ink-300: #c9bea7;
+  --color-ink-200: #ddd1b8;
+  --color-ink-100: #ebe2cf;
+  --color-ink-50: #f5efe2;
+  --color-brand-600: #2c4bff;
+  --color-success-600: #12a16a;
+  --color-success-50: #ccf1df;
+  --color-danger-600: #e5432b;
+  --color-danger-50: #ffd9d1;
+  --color-warning-600: #a26a00;
+  --color-warning-50: #fff0c2;
+
+  --shadow-print: 4px 4px 0 0 var(--color-ink);
+  --shadow-print-sm: 2px 2px 0 0 var(--color-ink);
+  --shadow-print-lg: 7px 7px 0 0 var(--color-ink);
+
+  --animate-wobble: wobble 0.5s ease-in-out;
+  --animate-rise: rise 0.35s ease-out both;
+}
+
+@keyframes wobble {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(-3deg);
+  }
+  60% {
+    transform: rotate(2deg);
+  }
+}
+
+/* the logo's "flow" letters, one after another */
+@keyframes hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  45% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes coin-drop {
+  from {
+    transform: translateY(-16px);
+    opacity: 0;
+  }
+  60% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @layer base {
@@ -38,9 +109,113 @@
     color-scheme: light;
   }
   body {
-    @apply bg-ink-50 text-ink-900 font-sans antialiased;
+    @apply bg-paper text-ink font-sans antialiased;
+    /* faint print grain */
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.07'/%3E%3C/svg%3E");
   }
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-brand-500;
+    @apply outline-cobalt outline-3 outline-offset-2;
+  }
+  ::selection {
+    @apply bg-marigold text-ink;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display;
+  }
+}
+
+@layer components {
+  /* a printed panel: card stock, ink border, offset shadow */
+  .panel {
+    @apply bg-card border-ink shadow-print rounded-[3px] border-2;
+  }
+  /* ruled notebook paper, for ledgers and lists */
+  .ruled {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 35px,
+      color-mix(in oklab, var(--color-cobalt) 18%, transparent) 35px,
+      color-mix(in oklab, var(--color-cobalt) 18%, transparent) 36px
+    );
+  }
+  /* torn receipt edge at the bottom */
+  .receipt {
+    @apply bg-card relative;
+    --tear: 10px;
+    mask:
+      conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / var(--tear)
+        100%,
+      linear-gradient(#000 0 0) top / 100% calc(100% - var(--tear) / 2) no-repeat;
+    mask-composite: add;
+  }
+  /* ticket stub with punched sides */
+  .ticket {
+    @apply bg-card border-ink relative border-2;
+    mask:
+      radial-gradient(circle 12px at 0 50%, #0000 98%, #000) left / 51% 100% no-repeat,
+      radial-gradient(circle 12px at 100% 50%, #0000 98%, #000) right / 51% 100% no-repeat;
+  }
+  .dotted-rule {
+    background-image: radial-gradient(circle, var(--color-ink) 1px, transparent 1.4px);
+    background-size: 8px 4px;
+    background-repeat: repeat-x;
+    background-position: left center;
+    height: 4px;
+  }
+  .halftone {
+    background-image: radial-gradient(
+      circle at center,
+      color-mix(in oklab, var(--color-ink) 22%, transparent) 1.2px,
+      transparent 1.6px
+    );
+    background-size: 9px 9px;
+  }
+  /* the logo: coin drops in on load; hover or keyboard focus tilts the tile,
+     rolls the coin out of the P and ripples the "flow" letters */
+  .logo-tile {
+    transition: rotate 0.3s ease;
+  }
+  .logo-coin {
+    animation: coin-drop 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) 0.25s both;
+    transition: translate 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .logo-letter {
+    display: inline-block;
+  }
+  :is(.logo:hover, :focus-visible > .logo) .logo-tile {
+    rotate: -8deg;
+  }
+  :is(.logo:hover, :focus-visible > .logo) .logo-coin {
+    translate: 9px 13px;
+  }
+  :is(.logo:hover, :focus-visible > .logo) .logo-letter {
+    animation: hop 0.45s ease-in-out calc(var(--i) * 70ms);
+  }
+  .marquee-track {
+    animation: marquee 32s linear infinite;
+  }
+}
+
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

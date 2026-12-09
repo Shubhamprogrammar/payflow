@@ -1,8 +1,8 @@
 "use client";
 
 import type { ReadinessReport } from "@/types/api";
-import { Card } from "@/components/ui/card";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { Card, CardHeader } from "@/components/ui/card";
+import { Stamp } from "@/components/ui/stamp";
 import { useReadiness } from "@/hooks/use-readiness";
 import { isApiClientError } from "@/lib/api-client";
 
@@ -23,49 +23,39 @@ export function SystemStatus({ initialReport }: { initialReport: ReadinessReport
 
   return (
     <Card>
-      <div className="border-ink-200 flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
-        <div>
-          <h2 className="text-ink-950 text-base font-semibold">PayFlow API</h2>
-          <p className="text-ink-500 text-sm">
-            {dataUpdatedAt > 0
-              ? `Last checked ${timeFormatter.format(dataUpdatedAt)}`
-              : "Waiting for first check"}
-            {isFetching ? " · refreshing…" : ""}
-          </p>
-        </div>
-        {overall === "ready" && <StatusBadge tone="success">Operational</StatusBadge>}
-        {overall === "not_ready" && <StatusBadge tone="warning">Degraded</StatusBadge>}
-        {overall === "unreachable" && <StatusBadge tone="danger">Unreachable</StatusBadge>}
-      </div>
+      <CardHeader title="PayFlow API">
+        {overall === "ready" && <Stamp status="ok" label="Running" />}
+        {overall === "not_ready" && <Stamp status="DEGRADED" label="Sputtering" />}
+        {overall === "unreachable" && <Stamp status="down" label="Unreachable" />}
+      </CardHeader>
+      <p className="text-ink-faint border-ink/20 border-b border-dashed px-5 py-2 font-mono text-xs">
+        {dataUpdatedAt > 0
+          ? `Last checked ${timeFormatter.format(dataUpdatedAt)}`
+          : "Waiting for first check"}
+        {isFetching ? " · refreshing…" : ""}
+      </p>
 
       {unreachable || !report ? (
-        <p className="text-ink-700 px-6 py-5 text-sm">
+        <p className="text-ink-soft px-5 py-5 text-sm">
           The API could not be reached. In the{" "}
-          <code className="bg-ink-100 rounded px-1.5 py-0.5 font-mono text-xs">backend/</code>{" "}
-          folder, run{" "}
-          <code className="bg-ink-100 rounded px-1.5 py-0.5 font-mono text-xs">
-            npm run infra:up
-          </code>{" "}
-          then{" "}
-          <code className="bg-ink-100 rounded px-1.5 py-0.5 font-mono text-xs">npm run dev</code>.
+          <code className="bg-paper-deep px-1.5 py-0.5 font-mono text-xs">backend/</code> folder,
+          run{" "}
+          <code className="bg-paper-deep px-1.5 py-0.5 font-mono text-xs">npm run infra:up</code>{" "}
+          then <code className="bg-paper-deep px-1.5 py-0.5 font-mono text-xs">npm run dev</code>.
         </p>
       ) : (
-        <ul className="divide-ink-200 divide-y">
+        <ul className="divide-ink/20 divide-y divide-dashed">
           {Object.entries(report.checks).map(([name, check]) => (
-            <li key={name} className="flex items-center justify-between gap-4 px-6 py-4">
+            <li key={name} className="flex items-center justify-between gap-4 px-5 py-4">
               <div className="min-w-0">
-                <p className="text-ink-900 text-sm font-medium">
-                  {DEPENDENCY_LABELS[name] ?? name}
-                </p>
-                {check.error && <p className="text-danger-600 truncate text-xs">{check.error}</p>}
+                <p className="text-sm font-bold">{DEPENDENCY_LABELS[name] ?? name}</p>
+                {check.error && <p className="text-tomato truncate text-xs">{check.error}</p>}
               </div>
               <div className="flex items-center gap-4">
-                <span className="text-ink-500 font-mono text-xs tabular-nums">
+                <span className="text-ink-faint font-mono text-xs tabular-nums">
                   {check.latencyMs} ms
                 </span>
-                <StatusBadge tone={check.status === "up" ? "success" : "danger"}>
-                  {check.status === "up" ? "Up" : "Down"}
-                </StatusBadge>
+                <Stamp status={check.status} label={check.status === "up" ? "Up" : "Down"} />
               </div>
             </li>
           ))}
