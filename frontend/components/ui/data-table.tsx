@@ -28,7 +28,7 @@ export function DataTable<T>({
   const router = useRouter();
   if (rows.length === 0) return <>{empty}</>;
   return (
-    <div className="border-ink bg-card shadow-print overflow-x-auto rounded-[3px] border-2">
+    <div className="border-ink bg-card shadow-print relative overflow-x-auto rounded-[3px] border-2">
       <table className="w-full min-w-[640px] border-collapse text-sm">
         <thead>
           <tr className="bg-ink text-card">

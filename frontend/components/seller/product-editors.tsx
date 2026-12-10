@@ -79,7 +79,8 @@ export function VariantsEditor({
 
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto">
+      {/* relative: keeps the sr-only header inside the scroll box */}
+      <div className="relative overflow-x-auto">
         <table className="text-sm">
           <thead>
             <tr>

@@ -53,9 +53,10 @@ export function SiteHeader() {
 
   return (
     <header className="bg-paper/95 border-ink sticky top-0 z-30 border-b-2 backdrop-blur">
-      <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-6">
         <Link href="/" aria-label="PayFlow home" className="shrink-0">
-          <Logo />
+          {/* phones under 360px: the mark only, so the buttons still fit */}
+          <Logo className="max-[359px]:[&>span:last-child]:hidden" />
         </Link>
 
         <nav aria-label="Shop" className="hidden items-center gap-1 lg:flex">

@@ -75,8 +75,10 @@ export function BuyBox({ product }: { product: Product }) {
         aria-hidden
         className="border-ink bg-paper absolute top-4 right-4 size-4 rounded-full border-2"
       />
-      <div className="flex items-end gap-3">
-        <p className="font-display text-5xl font-black">{formatMoney(price, product.currency)}</p>
+      <div className="flex flex-wrap items-end gap-x-3 pr-6">
+        <p className="font-display text-4xl font-black sm:text-5xl">
+          {formatMoney(price, product.currency)}
+        </p>
         {was !== null && was > price && (
           <p className="text-ink-faint mb-1 text-lg line-through">
             {formatMoney(was, product.currency)}

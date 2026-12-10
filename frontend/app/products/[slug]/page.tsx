@@ -52,13 +52,13 @@ export default async function ProductPage({ params }: PageProps<"/products/[slug
         / <span className="text-ink-faint">{product.category}</span>
       </nav>
 
-      <div className="grid gap-10 lg:grid-cols-[1.1fr_1fr]">
+      <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1.1fr_1fr]">
         <Gallery product={product} />
 
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <div>
             <TypeTag type={product.type} />
-            <h1 className="font-display mt-3 text-5xl leading-[0.95] font-black tracking-tight">
+            <h1 className="font-display mt-3 text-4xl leading-[0.95] font-black tracking-tight break-words sm:text-5xl">
               {product.title}
             </h1>
             {product.tags.length > 0 && (
@@ -86,7 +86,7 @@ export default async function ProductPage({ params }: PageProps<"/products/[slug
         </div>
       </div>
 
-      <section className="mt-14 grid gap-8 lg:grid-cols-[1.4fr_1fr]">
+      <section className="mt-14 grid grid-cols-1 gap-8 lg:grid-cols-[1.4fr_1fr]">
         <div className="bg-card border-ink shadow-print rounded-[3px] border-2 p-6">
           <h2 className="font-display text-2xl font-bold">About it</h2>
           <div className="ruled mt-3 text-[15px] leading-9 whitespace-pre-line">
