@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { GREETING, usePartOfDay } from "@/hooks/use-part-of-day";
 import { SellerGate } from "@/components/seller/seller-gate";
 import { ButtonLink } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
@@ -64,13 +65,16 @@ function Overview() {
 
   const inr = earnings.data?.find((row) => row.currency === "INR") ?? earnings.data?.[0];
 
+  const part = usePartOfDay();
+
   return (
     <>
       <PageHeader
         kicker="Today at the stall"
         title={
           <>
-            Morning, <span className="text-rose italic">{user?.name.split(" ")[0]}</span>.
+            {part ? GREETING[part] : "Hello"},{" "}
+            <span className="text-rose italic">{user?.name.split(" ")[0]}</span>.
           </>
         }
         actions={

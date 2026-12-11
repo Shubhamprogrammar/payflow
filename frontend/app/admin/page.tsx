@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { GREETING, usePartOfDay } from "@/hooks/use-part-of-day";
 import { SummaryStats } from "@/components/admin/analytics-report";
 import { AttentionTray } from "@/components/admin/overview-attention";
 import { BooksCard, QueueTable, SystemChecks } from "@/components/admin/system-board";
@@ -34,11 +35,13 @@ export default function AdminOverviewPage() {
     queryFn: ledgerApi.integrity,
   });
 
+  const part = usePartOfDay();
+
   return (
     <>
       <PageHeader
-        kicker="Back office · morning edition"
-        title={`Good day, ${user?.name.split(" ")[0] ?? "clerk"}.`}
+        kicker={`Back office · ${part ?? "daily"} edition`}
+        title={`${part ? GREETING[part] : "Good day"}, ${user?.name.split(" ")[0] ?? "clerk"}.`}
         actions={
           <ButtonLink href="/admin/analytics" tone="paper" size="sm">
             Full almanac →
